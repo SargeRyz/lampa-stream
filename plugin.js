@@ -32,9 +32,7 @@
 
     function httpURL(value) { return typeof value === 'string' && /^https?:\/\/[^\s]+$/i.test(value); }
     function escapeText(value) { return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
-    function serverURL() { return String(Lampa.Storage.field('mycinema_server') || '').replace(/\/+$/, ''); }
-    var PUBLIC_SERVER = 'http://wtch.ch';
-    var CINEMA_SERVER = 'http://88.218.62.180:9118';
+    var WTCH = 'http://wtch.ch';
     // Reserved internal origin. These navigation URLs never reach the network.
     var DEVICE_ORIGIN = 'https://mycinema.invalid';
     var VEO_API = 'https://api.rstprgapipt.com';
@@ -54,12 +52,12 @@
     function veoRead(network, url, done, failed) {
         network.timeout(20000);
         network.native(url, function (data) {
-            if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('VeoVeo · ТЕСТ: неверный JSON.'); return; } }
-            if (!data || typeof data !== 'object') { failed('VeoVeo · ТЕСТ: пустой ответ.'); return; }
-            try { done(data); } catch (error) { failed('VeoVeo · ТЕСТ: неподдерживаемый ответ источника.'); }
+            if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('VeoVeo: неверный JSON.'); return; } }
+            if (!data || typeof data !== 'object') { failed('VeoVeo: пустой ответ.'); return; }
+            try { done(data); } catch (error) { failed('VeoVeo: неподдерживаемый ответ источника.'); }
         }, function (error) {
             var status = Number(error && error.status);
-            failed('VeoVeo · ТЕСТ: ' + (status === 404 && url.indexOf(VEO_INDEX) === 0 ? 'индекс не опубликован. Обновите расширение вместе с папкой data/veoveo.' : status === 429 ? 'слишком много запросов. Повторите позже.' : status ? 'HTTP ' + status + '.' : 'нет ответа. Проверьте сеть и доступ к источнику.'));
+            failed('VeoVeo: ' + (status === 404 && url.indexOf(VEO_INDEX) === 0 ? 'индекс не опубликован. Обновите расширение вместе с папкой data/veoveo.' : status === 429 ? 'слишком много запросов. Повторите позже.' : status ? 'HTTP ' + status + '.' : 'нет ответа. Проверьте сеть и доступ к источнику.'));
         }, false, {dataType: 'json', timeout: 20000});
     }
     function deviceVeoVeo(params, network, done, failed) {
@@ -89,18 +87,18 @@
             result.url = link(query); return result;
         }
         if (params.item) {
-            if (!validID(params.item) || (params.ep && (!validID(params.ep) || !validID(params.variant)))) { failed('VeoVeo · ТЕСТ: неверный идентификатор.'); return; }
+            if (!validID(params.item) || (params.ep && (!validID(params.ep) || !validID(params.variant)))) { failed('VeoVeo: неверный идентификатор.'); return; }
             veoRead(network, VEO_API + '/balancer-api/proxy/playlists/catalog-api/episodes?content-id=' + encodeURIComponent(params.item), function (data) {
-                if (!Array.isArray(data)) { failed('VeoVeo · ТЕСТ: неверный список эпизодов.'); return; }
+                if (!Array.isArray(data)) { failed('VeoVeo: неверный список эпизодов.'); return; }
                 var episodes = data.filter(function (episode) { return episode && validID(episode.id) && episode.season && Number(episode.season.order) >= 0 && Number(episode.season.order) % 1 === 0; });
                 if (params.ep) {
                     var episode = episodes.filter(function (entry) { return String(entry.id) === String(params.ep) && (params.s == null || String(entry.season.order) === String(params.s)) && (params.e == null || String(entry.order) === String(params.e)); })[0];
                     var variant = episode && (Array.isArray(episode.episodeVariants) ? episode.episodeVariants : []).filter(function (entry) { return entry && String(entry.id) === String(params.variant) && veoVideoURL(entry.filepath); })[0];
-                    if (!variant) { failed('VeoVeo · ТЕСТ: выбранное видео больше не доступно.'); return; }
+                    if (!variant) { failed('VeoVeo: выбранное видео больше не доступно.'); return; }
                     if (/\.json(?:$|[?\/])/i.test(variant.filepath)) {
                         veoRead(network, variant.filepath, function (parsed) {
                             var source = (Array.isArray(parsed.sources) ? parsed.sources : []).filter(function (entry) { return entry && veoVideoURL(entry.link) && !/\.json(?:$|[?\/])/i.test(entry.link); })[0];
-                            if (!source) { failed('VeoVeo · ТЕСТ: ссылка на видео не найдена.'); return; }
+                            if (!source) { failed('VeoVeo: ссылка на видео не найдена.'); return; }
                             done({url: source.link});
                         }, failed);
                     } else done({url: variant.filepath});
@@ -137,7 +135,7 @@
             }
             if (veoParts[part]) { found(veoParts[part]); return; }
             veoRead(network, VEO_INDEX + part + '.json', function (index) {
-                if (index.v !== 1 || !index.keys || typeof index.keys !== 'object' || Array.isArray(index.keys)) { failed('VeoVeo · ТЕСТ: неверный индекс фильмов.'); return; }
+                if (index.v !== 1 || !index.keys || typeof index.keys !== 'object' || Array.isArray(index.keys)) { failed('VeoVeo: неверный индекс фильмов.'); return; }
                 veoParts[part] = index; veoPartOrder.push(part);
                 if (veoPartOrder.length > 6) delete veoParts[veoPartOrder.shift()];
                 found(index);
@@ -145,25 +143,13 @@
         }
         search();
     }
-    function backend(kind) {
-        if (kind === 'veoveo') return {kind: kind, base: DEVICE_ORIGIN, token: ''};
-        if (kind === 'cinema') return {kind: kind, base: String(Lampa.Storage.field('mycinema_cinema_url') || CINEMA_SERVER).trim().replace(/\/+$/, ''), token: ''};
-        if (kind === 'rutube') return {kind: kind, base: DEVICE_ORIGIN, token: ''};
-        if (kind === 'device') return {kind: kind, base: DEVICE_ORIGIN, token: '',
-            host: String(Lampa.Storage.field('mycinema_filmix_host') || '').trim().replace(/\/+$/, ''),
-            account: String(Lampa.Storage.field('mycinema_filmix_token') || '')};
-        return {kind: kind, base: kind === 'public' ? PUBLIC_SERVER : String(Lampa.Storage.field(kind === 'direct' ? 'mycinema_server' : 'mycinema_lampac') || '').trim().replace(/\/+$/, ''),
-            token: kind === 'public' ? '' : String(Lampa.Storage.field(kind === 'direct' ? 'mycinema_direct_access' : 'mycinema_access') || '')};
-    }
     function onlineURL(value, params, connection) {
-        var base = connection.base;
-        if (!httpURL(base)) throw new Error('Укажите адрес сервера в Настройки → Мой кинотеатр.');
-        var url = new URL(String(value).replace(/\{localhost\}/g, base), base + '/');
-        if (!httpURL(url.href)) throw new Error('Источник вернул неподдерживаемый адрес.');
+        var url = new URL(String(value).replace(/\{localhost\}/g, connection.base), connection.base + '/');
+        if (url.origin !== connection.base || url.username || url.password ||
+            (connection.kind === 'filmix' && !/^\/lite\/fxapi(?:\/video)?\/?$/.test(url.pathname))) {
+            throw new Error('Недопустимый адрес запроса источника.');
+        }
         Object.keys(params || {}).forEach(function (key) { if (!url.searchParams.has(key)) url.searchParams.set(key, params[key]); });
-        // A token configured for a private backend must never reach the public service.
-        var access = connection.token;
-        if (access && url.origin === new URL(base).origin) url.searchParams.set('token', access);
         return url.href;
     }
     function onlineParams(movie) {
@@ -172,99 +158,6 @@
             original_language: movie.original_language || '', year: String(movie.release_date || movie.first_air_date || '0000').slice(0, 4)};
         ['imdb_id', 'kinopoisk_id', 'tmdb_id'].forEach(function (key) { if (movie[key]) params[key] = movie[key]; });
         return params;
-    }
-    function deviceFilmix(params, connection, network, done, failed) {
-        var host;
-        try {
-            host = new URL(connection.host);
-            if (host.protocol !== 'https:' || host.username || host.password || host.pathname !== '/' || host.search || host.hash) throw new Error();
-        } catch (error) { failed('Для Filmix укажите HTTPS API host без пути, например https://api.example.org.'); return; }
-        var deviceID = Lampa.Storage.get('mycinema_device_id', '');
-        if (!deviceID) { deviceID = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); Lampa.Storage.set('mycinema_device_id', deviceID); }
-        function api(path, query, callback) {
-            var url = new URL('/api/v2/' + path, host.origin);
-            var args = {app_lang: 'ru_RU', user_dev_apk: '2.2.13', user_dev_id: deviceID, user_dev_name: 'MyCinema',
-                user_dev_os: '12', user_dev_vendor: 'MyCinema', user_dev_token: connection.account};
-            Object.keys(query || {}).forEach(function (key) { args[key] = query[key]; });
-            Object.keys(args).forEach(function (key) { url.searchParams.set(key, args[key]); });
-            network.timeout(15000);
-            network.native(url.href, function (data) {
-                try {
-                    if (typeof data === 'string') data = JSON.parse(data);
-                    if (!data || typeof data !== 'object' || data.error) { failed('Filmix отклонил запрос. Проверьте свой доступ и API host.'); return; }
-                    callback(data);
-                } catch (error) { failed('Неподдерживаемый ответ Filmix.'); }
-            }, function () { failed('Нет прямого доступа к Filmix. Возможны недоступность API, ограничения CORS или авторизация. Можно подключить свой Lampac.'); }, false, {dataType: 'json'});
-        }
-        function link(query) {
-            var url = new URL('/filmix', DEVICE_ORIGIN);
-            Object.keys(query).forEach(function (key) { url.searchParams.set(key, query[key]); });
-            return url.href;
-        }
-        function qualities(entry) {
-            if (!entry || !httpURL(entry.link)) return {};
-            var match = entry.link.match(/_\[([0-9,]+)\]\.mp4/), result = {};
-            var advertised = match ? match[1].split(',') : (Array.isArray(entry.qualities) ? entry.qualities : []);
-            advertised.map(Number).filter(function (q) { return q > 0 && q <= 480 && q % 1 === 0; }).sort(function (a, b) { return b - a; }).forEach(function (q) {
-                result[q + 'p'] = match ? entry.link.replace(/_\[[0-9,]+\]\.mp4/, '_' + q + '.mp4') : entry.link.replace('_%s.mp4', '_' + q + '.mp4');
-            });
-            if (!Object.keys(result).length && !match && entry.link.indexOf('%s') < 0) result['Источник'] = entry.link;
-            return result;
-        }
-        function index(value, length) {
-            var i = Number(value || 0);
-            if (i % 1 !== 0 || i < 0 || i >= length) throw new Error('invalid selection');
-            return i;
-        }
-        var postid = params.postid;
-        if (!postid) {
-            var title = params.clarification === '1' ? params.title : params.original_title || params.title;
-            if (!title) { failed('В карточке нет названия для поиска.'); return; }
-            api('search', {story: title}, function (rows) {
-                if (!Array.isArray(rows)) { failed('Неподдерживаемый ответ поиска Filmix.'); return; }
-                done({type: 'similar', data: rows.filter(function (row) { return row && /^\d+$/.test(String(row.id)); }).map(function (row) {
-                    return {title: row.title || row.original_title || 'Название', year: row.year, method: 'link', url: link({postid: row.id})};
-                })});
-            }); return;
-        }
-        if (!/^\d+$/.test(String(postid))) { failed('Некорректный ID Filmix.'); return; }
-        api('post/' + postid, {}, function (post) {
-            var player = post.player_links;
-            if (!player || typeof player !== 'object') { failed('Filmix не вернул данные плеера.'); return; }
-            var entries, voices = [], kind = 'movie', voice = Number(params.t || 0);
-            if (Array.isArray(player.movie) && player.movie.length) {
-                entries = player.movie.map(function (row, i) { return {key: String(i), row: row}; });
-            } else {
-                var playlist = player.playlist;
-                if (!playlist || typeof playlist !== 'object' || Array.isArray(playlist)) { done({type: 'movie', data: []}); return; }
-                if (params.s == null) {
-                    done({type: 'season', data: Object.keys(playlist).map(function (s) { return {name: 'Сезон ' + s, method: 'link', url: link({postid: postid, s: s})}; })}); return;
-                }
-                var translations = playlist[params.s], names = Object.keys(translations || {});
-                voice = index(params.t, names.length);
-                voices = names.map(function (name, i) { return {name: name, active: i === voice, url: link({postid: postid, s: params.s, t: i})}; });
-                var episodes = translations[names[voice]];
-                if (!episodes || typeof episodes !== 'object') throw new Error('invalid episodes');
-                entries = Object.keys(episodes).map(function (key) { return {key: Array.isArray(episodes) ? String(Number(key) + 1) : key, row: episodes[key]}; });
-                kind = 'episode';
-            }
-            if (params.resolve === '1') {
-                var selected = kind === 'movie' ? String(index(params.t, entries.length)) : String(params.e);
-                var entry = entries.filter(function (item) { return item.key === selected; })[0];
-                var quality = qualities(entry && entry.row), keys = Object.keys(quality);
-                if (!keys.length) { failed('Filmix не вернул поддерживаемую ссылку.'); return; }
-                done({url: quality[keys[0]], quality: quality}); return;
-            }
-            done({type: kind, voice: voices, data: entries.filter(function (entry) {
-                return entry.row && !/^заблокировано/i.test(entry.row.translation || '') && Object.keys(qualities(entry.row)).length;
-            }).map(function (entry) {
-                var query = {postid: postid, t: entry.key, resolve: 1};
-                var row = {translate: entry.row.translation || 'Озвучка', method: 'call'};
-                if (kind === 'episode') { query.s = params.s; query.t = voice; query.e = entry.key;
-                    row.translate = 'Серия ' + entry.key; row.s = params.s === '-1' ? 1 : params.s; row.e = entry.key; }
-                row.url = link(query); return row;
-            })});
-        });
     }
     // Keep the original master playlist whenever variants depend on external tracks.
     function rutubeLevels(text, master) {
@@ -439,6 +332,11 @@
                 extra: {channels: channels > 0 && isFinite(channels) ? channels : undefined, fourCC: String(track.codec || extra.fourCC || '')}};
         });
     }
+    function streamLabel(label) {
+        // WTCH can advertise the source master (4K) even for a 720p stream.
+        return typeof label === 'string' ? label.replace(/\[\s*(?:[248]K|\d{3,4}p)\s*,\s*/ig, '[')
+            .replace(/\s*\[\s*(?:[248]K|\d{3,4}p)\s*\]/ig, '') : label;
+    }
     function onlineItem(raw, type, base) {
         var method = raw.method || (type === 'season' || type === 'similar' ? 'link' : 'play');
         var quality = {}, qualityReserve = {};
@@ -446,15 +344,18 @@
             var value = directURL(raw.quality[key], base); if (value) quality[key] = value;
             var reserve = reserveURL(raw.quality[key], base); if (reserve) qualityReserve[key] = reserve;
         });
+        var filmix = base && base.indexOf(WTCH + '/') === 0;
+        var translate = filmix ? streamLabel(raw.translate) : raw.translate;
+        var maxLabel = filmix ? '' : raw.maxquality;
         return {id: String(raw.id || raw.url || raw.title || raw.name || ''), method: method, kind: type,
-            title: type === 'episode' ? raw.name || raw.title || raw.translate || 'Серия ' + raw.e : raw.translate || raw.name || raw.title || 'Видео',
-            voice: raw.voice_name || (typeof raw.translate === 'string' ? raw.translate : ''),
-            info: [raw.year, raw.details, raw.maxquality].filter(Boolean).join(' • '),
+            title: type === 'episode' ? raw.name || raw.title || translate || 'Серия ' + raw.e : translate || raw.name || raw.title || 'Видео',
+            voice: (filmix ? streamLabel(raw.voice_name) : raw.voice_name) || (typeof translate === 'string' ? translate : ''),
+            info: [raw.year, raw.details, maxLabel].filter(Boolean).join(' • '),
             url: directURL(raw.url, base), url_reserve: directURL(raw.url_reserve, base) || reserveURL(raw.url, base), quality: quality, qualityReserve: qualityReserve,
             subtitles: (Array.isArray(raw.subtitles) ? raw.subtitles : []).map(function (sub) {
                 return {label: sub.label || sub.name || '', url: directURL(sub.url, base)};
             }), headers: raw.headers, season: raw.s, episode: raw.e, poster: directURL(raw.img || raw.thumbnail, base),
-            date: raw.air_date || '', rating: raw.vote_average, qualityLabel: raw.maxquality || '',
+            date: raw.air_date || '', rating: raw.vote_average, qualityLabel: maxLabel || '',
             audioTracks: audioTracks(raw), ffprobe: raw.ffprobe,
             segments: raw.segments, duration: raw.duration, browse: method === 'link', hls_manifest_timeout: raw.hls_manifest_timeout};
     }
@@ -480,16 +381,7 @@
         var audioNetwork = new Lampa.Reguest(), audioRequest = 0, audioSeeking = false, episodeResolving = false, cancelAudioSeek = function () {};
         var sources = [], sourceID = '', items = [], season = '', last = null;
         var ready = false, alive = true, generation = 0;
-        var mode = Lampa.Storage.field('mycinema_mode') || 'all';
-        var sourceStorageKey = 'mycinema_source_' + mode;
-        var currentBackend = null, catalogSourceID = '', discoveryErrors = [];
-        var externalIDsTried = {};
-        var discoveryID = 0, discoveryClients = [], pickingSource = false;
-        function stopDiscovery() {
-            discoveryID++;
-            discoveryClients.forEach(function (client) { client.clear(); });
-            discoveryClients = [];
-        }
+        var sourceStorageKey = 'mycinema_source_simple', currentBackend = null;
         var currentOnlineURL = '', currentOnlineType = '', onlineStack = [], voices = [], resolving = false;
         var seasonChoices = [], selectedSeason = '', queryOverride = object.clarification ? object.search || '' : '';
         var metadata = {}, metadataPending = {}, globalSearch = false, historyRow = null, autoSeasonOpened = false;
@@ -583,41 +475,30 @@
             }
             refocus();
         }
-        function get(path, done, failed, client) {
-            client = client || network;
-            var base = serverURL();
-            if (!httpURL(base)) { failed('Укажите адрес сервера в Настройки → Мой кинотеатр.'); return; }
-            client.timeout(path === '/api/sources' ? 8000 : 15000);
-            client.silent(base + path, done, function () {
-                failed('Сервер не отвечает. Проверьте адрес, HTTPS и доступ из сети телевизора.');
-            }, false, {dataType: 'json'});
-        }
-        function readOnline(url, done, failed, jsonMode, connection, transport, discovery) {
+        function readOnline(url, done, failed, jsonMode, connection, transport) {
             connection = connection || currentBackend;
             transport = transport || network;
             try {
                 url = onlineURL(url, null, connection);
                 if (jsonMode) { var parsed = new URL(url); parsed.searchParams.set('rjson', 'true'); url = parsed.href; }
             } catch (error) { failed(error.message); return; }
-            if (connection.kind === 'device' || connection.kind === 'rutube' || connection.kind === 'veoveo') {
+            if (connection.kind === 'rutube' || connection.kind === 'veoveo') {
                 var internal = new URL(url), params = {};
-                var route = connection.kind === 'veoveo' ? '/veoveo' : connection.kind === 'rutube' ? '/rutube' : '/filmix';
+                var route = connection.kind === 'veoveo' ? '/veoveo' : '/rutube';
                 if (internal.origin !== DEVICE_ORIGIN || internal.pathname !== route) { failed('Некорректный переход клиентского адаптера.'); return; }
                 internal.searchParams.forEach(function (value, key) { params[key] = value; });
                 if (connection.kind === 'veoveo') { deviceVeoVeo(params, transport, function (data) { done(data, url); }, failed); return; }
                 if (connection.kind === 'rutube') { deviceRutube(params, transport, function (data) { done(data, url); }, failed); return; }
-                deviceFilmix(params, connection, transport, function (data) { done(data, url); }, failed); return;
             }
-            var publicConnection = connection.kind === 'cinema' || connection.kind === 'public';
-            var requestTimeout = discovery && !publicConnection ? 8000 : 30000;
+            var requestTimeout = 30000;
             var started = Date.now();
             transport.timeout(requestTimeout);
             transport.native(url, function (data) {
-                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('Lampac вернул страницу вместо JSON. Проверьте адрес и доступ к API.'); return; } }
+                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('WTCH вернул страницу вместо списка видео.'); return; } }
                 if (!data || typeof data !== 'object') { failed('Пустой ответ источника.'); return; }
-                if (data.rch) { failed('Этот источник требует Remote Control Hub. Настройте серверный доступ в Lampac или выберите другой источник.'); return; }
-                if (data.accsdb) { failed('Lampac требует авторизацию. Укажите свой токен доступа в настройках расширения.'); return; }
-                if (data.error) { failed('Источник вернул ошибку. Проверьте настройки и токены выбранного сервера.'); return; }
+                if (data.rch) { failed('WTCH требует Remote Control Hub. Выберите другой источник.'); return; }
+                if (data.accsdb) { failed('WTCH требует авторизацию. Выберите другой источник.'); return; }
+                if (data.error) { failed('WTCH вернул ошибку.'); return; }
                 done(data, url);
             }, function (error, exception) {
                 var host = new URL(url).host;
@@ -643,22 +524,23 @@
             currentOnlineURL = url;
             currentOnlineType = '';
             message('Загружаем видео из источника…');
-            function tryVeo(reason) {
-                if (mode !== 'keyless' || sourceID !== 'device-rutube' || push || queryOverride ||
-                    Lampa.Storage.get(sourceStorageKey, '') === sourceID ||
-                    !sources.some(function (s) { return s.id === 'device-veoveo'; })) return false;
-                sourceID = 'device-veoveo';
-                Lampa.Noty.show(reason + ' Проверяем VeoVeo.');
+            function fallback() {
+                if (push || queryOverride || onlineStack.length || Lampa.Storage.get(sourceStorageKey, '') === sourceID) return false;
+                var index = sources.map(function (s) { return s.id; }).indexOf(sourceID);
+                if (index < 0 || !sources[index + 1]) return false;
+                var next = sources[index + 1];
+                Lampa.Noty.show(sources[index].name + ' не вернул видео. Проверяем ' + next.name + '.');
+                sourceID = next.id;
                 load();
                 return true;
             }
             readOnline(url, function (data, resolvedURL) {
                 if (!alive || ticket !== generation) return;
-                if (data.type === 'movie' && Array.isArray(data.data) && !data.data.length && tryVeo('Rutube не нашёл фильм.')) return;
-                if (!data.type && Object.keys(data).length === 0) { draw(); return; }
                 if (['movie', 'episode', 'season', 'similar'].indexOf(data.type) < 0 || !Array.isArray(data.data)) {
-                    message('Формат ответа не поддерживается. Нужен Lampac с JSON API rjson=true.', function () { loadOnline(url, false); }); return;
+                    if (!fallback()) message('Источник не вернул список видео.', load);
+                    return;
                 }
+                if (!data.data.length && fallback()) return;
                 currentOnlineType = data.type;
                 if (Array.isArray(data.voice)) voices = data.voice.filter(function (voice) { return voice && voice.url; });
                 else if (data.type !== 'episode' && data.type !== 'movie') voices = [];
@@ -682,7 +564,7 @@
                 if (selectedSeason) saveChoice({season: selectedSeason});
                 draw();
                 enrichEpisodes();
-            }, function (error) { if (alive && ticket === generation && !tryVeo('Rutube недоступен.')) message(error, function () { loadOnline(url, false); }); }, true);
+            }, function (error) { if (alive && ticket === generation && !fallback()) message(error, function () { loadOnline(url, false); }); }, true);
         }
         function enter(item) {
             if (item.browse) {
@@ -703,6 +585,7 @@
             }, function (error) { if (alive && ticket === generation) { resolving = false; Lampa.Noty.show(error); } }, false);
         }
         function chooseQuality(item) {
+            if (sourceID === 'public-fxapi') { play(item, null, ''); return; }
             var keys = qualityKeys(item), mode = Lampa.Storage.field('mycinema_quality') || 'remember';
             var saved = mode === 'remember' && savedChoice().quality;
             if (mode === 'best') { play(item, null, ''); return; }
@@ -748,7 +631,7 @@
                 subtitles: (Array.isArray(item.subtitles) ? item.subtitles : []).filter(function (sub) { return sub && httpURL(sub.url); })};
             if (httpURL(reserve)) data.url_reserve = reserve;
             // Keep the requested start URL: Lampa overrides data.quality with its global default.
-            if (/-alloha$/i.test(sourceID)) {
+            if (sourceID === 'public-fxapi') {
                 var levels = {}, reserves = {};
                 keys.forEach(function (name) {
                     if (!/^\d{3,4}p?$/i.test(name)) return;
@@ -797,49 +680,19 @@
                 else resolved(row, url);
             }, failed, true, context.connection, playbackNetwork);
         }
-        var stallTimer = null, monitored = null;
-        function stopMonitor() {
-            if (stallTimer !== null) clearInterval(stallTimer);
-            stallTimer = null; monitored = null;
-        }
         function onQuality(event) {
             var work = Lampa.Player.playdata(), levels = work && work.mycinema_levels;
             if (!levels || work.mycinema_session !== playbackID || !event || levels.urls[event.name] !== event.url) return;
             delete work.url_reserve;
             if (levels.reserves[event.name]) work.url_reserve = levels.reserves[event.name];
         }
-        function monitorAlloha(work) {
-            if (!alive || !work || work.mycinema_session !== playbackID || !work.mycinema_levels) return;
-            var panel = Lampa.PlayerPanel, urls = work.mycinema_levels.urls;
-            if (typeof panel.quality !== 'function') return;
-            panel.quality(urls, work.url);
-            if (monitored === work) return;
-            stopMonitor();
-            monitored = work;
-            var target = urls['1080p'] || urls['1080'];
-            if (!target || Lampa.Storage.field('mycinema_alloha_recovery') !== 'yes') return;
-            var lastTime = -1, stalled = 0, lastURL = '', lastTick = Date.now();
-            stallTimer = setInterval(function () {
-                if (!alive || playbackID !== work.mycinema_session || Lampa.Player.playdata() !== work) { stopMonitor(); return; }
-                var video = Lampa.PlayerVideo.video(), now = Date.now(), gap = now - lastTick;
-                lastTick = now;
-                var high = Object.keys(urls).some(function (key) { return resolution(key) > 1080 && urls[key] === work.url; });
-                var pos = Number(video && video.currentTime);
-                if (!high || !video || video.paused || video.ended || video.seeking || video.rewind || audioSeeking ||
-                    document.hidden || !(pos > 0) || !(video.readyState < 3) || lastURL !== work.url ||
-                    pos !== lastTime || gap > 3500 || gap < 0) stalled = 0;
-                else stalled += gap;
-                lastURL = work.url; lastTime = pos;
-                if (stalled < 20000) return;
-                clearInterval(stallTimer); stallTimer = null;
-                if (work.timeline) work.timeline.time = pos;
-                Lampa.Noty.show('Alloha: долгая загрузка. Переключаем на 1080p.');
-                panel.listener.send('quality', {name: urls['1080p'] ? '1080p' : '1080', url: target});
-                panel.quality(urls, target);
-            }, 1000);
+        function filmixLevels(work) {
+            if (alive && work && work.mycinema_session === playbackID && work.mycinema_levels && typeof Lampa.PlayerPanel.quality === 'function') {
+                Lampa.PlayerPanel.quality(work.mycinema_levels.urls, work.url);
+            }
         }
         Lampa.PlayerPanel.listener.follow('quality', onQuality);
-        function playerClosed() { stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
+        function playerClosed() { audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
         function configureAudio(data, embedded) {
             if (!alive || !data || data.mycinema_session !== playbackID || !data.mycinema_voiceovers) return;
             embedded = embedded || data.mycinema_native_tracks;
@@ -851,7 +704,7 @@
             if (data && data.mycinema_session === playbackID) delete data.voiceovers;
             configureAudio(data);
         }
-        function playerReady(data) { configureAudio(data); monitorAlloha(data); }
+        function playerReady(data) { configureAudio(data); filmixLevels(data); }
         function playerLoaded() { playerReady(Lampa.Player.playdata()); }
         function nativeAudio(event) {
             var data = Lampa.Player.playdata();
@@ -1092,7 +945,7 @@
             filter.render().find('.filter--sort > div').text(selected ? selected.name : '');
             filter.render().find('.filter--sort').attr('title', selected ? selected.name : 'Источник');
             var actions = [{title: 'Обновить список', refresh: true}];
-            if ((mode === 'all' || mode === 'keyless') && Lampa.Storage.get(sourceStorageKey, '')) actions.unshift({title: 'Выбирать автоматически', automatic: true});
+            if (Lampa.Storage.get(sourceStorageKey, '')) actions.unshift({title: 'Выбирать автоматически', automatic: true});
             filter.set('sort', sources.map(function (s) { return {title: escapeText(s.name), source: s.id, selected: s.id === sourceID}; }).concat(actions));
         }
         function applyView() {
@@ -1122,7 +975,7 @@
             items.forEach(function (item) { if (item.season != null && seasons.indexOf(String(item.season)) < 0) seasons.push(String(item.season)); });
             seasons.sort(function (a, b) { return Number(a) - Number(b); });
             var options = [{title: 'Сбросить фильтр', reset: true, noselect: true}];
-            if (savedChoice().quality && Lampa.Storage.field('mycinema_quality') === 'remember') {
+            if (sourceID !== 'public-fxapi' && savedChoice().quality && Lampa.Storage.field('mycinema_quality') === 'remember') {
                 options.push({title: 'Сбросить качество', resetQuality: true, noselect: true});
             }
             if (voices.length) options.push({title: 'Перевод', subtitle: escapeText(activeVoice()), noselect: true, kind: 'voice', items: voices.map(function (voice) {
@@ -1143,8 +996,7 @@
             updateSourceMenu();
             updateFilters();
             if (currentBackend && currentBackend.kind === 'rutube') scroll.append($('<div class="mycinema-message"></div>').text('Фильмы Rutube: название совпадает, год отличается не более чем на один. Проверьте год и продолжительность перед просмотром. Качество можно выбрать, если доступен список потоков.'));
-            if (currentBackend && currentBackend.kind === 'veoveo') scroll.append($('<div class="mycinema-message"></div>').text('VeoVeo · ТЕСТ. Аудиодорожки и качество — в меню плеера, если доступны.'));
-            if (discoveryErrors.length) scroll.append($('<div class="mycinema-message"></div>').text('Недоступные подключения: ' + discoveryErrors.join(' • ') + '. Для повторной проверки выберите «Обновить список» в меню «Источник».'));
+            if (currentBackend && currentBackend.kind === 'veoveo') scroll.append($('<div class="mycinema-message"></div>').text('VeoVeo. Аудиодорожки и качество — в меню плеера, если доступны.'));
             if (onlineStack.length) scroll.append($('<div class="simple-button selector">Назад к выбору</div>').on('hover:enter', back));
             historyRow = $('<div class="mycinema-history"><div class="mycinema-history-icon">' + ICON + '</div><div class="mycinema-history-text"></div><div class="mycinema-history-time"></div></div>');
             historyRow.on('hover:focus', function () { last = historyRow[0]; scroll.update(historyRow, true); });
@@ -1154,7 +1006,7 @@
             if (currentBackend && currentBackend.kind === 'rutube' && !visible.some(function (item) { return !item.browse; })) {
                 scroll.append($('<div class="mycinema-message"></div>').text('В этой выдаче Rutube фильм с подходящими названием и годом не найден. Можно проверить следующую страницу или другой источник.'));
             } else if (!visible.length) scroll.append($('<div class="mycinema-message"></div>').text(currentBackend && currentBackend.kind === 'veoveo' ?
-                (currentOnlineType === 'similar' ? 'VeoVeo · ТЕСТ: фильм не найден в индексе этого источника. Уточните название или выберите другой источник.' : 'VeoVeo · ТЕСТ: источник не вернул доступных видео для выбранного фильма или сезона. Выберите другой источник.') :
+                (currentOnlineType === 'similar' ? 'VeoVeo: фильм не найден в индексе этого источника. Уточните название или выберите другой источник.' : 'VeoVeo: источник не вернул доступных видео для выбранного фильма или сезона. Выберите другой источник.') :
                 'Для этой карточки видео не найдено. Выберите другой источник или добавьте фильм в каталог сервера.'));
             visible.forEach(function (item) {
                 var row = $('<div class="mycinema-row selector"><div class="mycinema-thumb"><div class="mycinema-number"></div></div><div class="mycinema-body"><div class="mycinema-title"></div><div class="mycinema-info"></div><div class="mycinema-progress"></div></div><div class="mycinema-meta"><div class="mycinema-duration"></div><div class="mycinema-quality"></div></div></div>');
@@ -1174,152 +1026,23 @@
             onlineStack = []; voices = []; seasonChoices = []; selectedSeason = String(savedChoice().season || ''); autoSeasonOpened = false; voiceRestoreAttempts = 0; resolving = false; currentOnlineURL = '';
             var selected = sources.filter(function (s) { return s.id === sourceID; })[0];
             currentBackend = selected && selected.connection;
-            catalogSourceID = selected && selected.catalogID || sourceID;
             updateSourceMenu(); filter.set('filter', []); filter.chosen('filter', []);
-            if (selected && selected.url) {
-                var provider = new URL(selected.url).pathname;
-                var needsIDs = currentBackend && /\/lite\/(?:alloha|hdvb|vibix|pidtor|cdnvideohub|collaps|kinotochka)(?:\/|$)/i.test(provider) &&
-                    ['tmdb', 'cub'].indexOf(namespace(movie)) >= 0 && /^\d+$/.test(String(movie.id)) && (!movie.kinopoisk_id || !movie.imdb_id);
-                if (needsIDs && !externalIDsTried[currentBackend.base]) {
-                    externalIDsTried[currentBackend.base] = true;
-                    var lookupTicket = ++generation;
-                    network.clear(); message('Уточняем карточку фильма…');
-                    function continueLoad() {
-                        if (!alive || lookupTicket !== generation) return;
-                        selected.url = onlineURL(selected.url, onlineParams(movie), currentBackend);
-                        loadOnline(searchURL(selected.url, currentBackend), false);
-                    }
-                    readOnline(onlineURL(currentBackend.base + '/externalids', onlineParams(movie), currentBackend), function (ids) {
-                        if (!alive || lookupTicket !== generation) return;
-                        if (!movie.kinopoisk_id && /^\d+$/.test(String(ids.kinopoisk_id || ''))) movie.kinopoisk_id = String(ids.kinopoisk_id);
-                        if (!movie.imdb_id && /^tt\d+$/.test(String(ids.imdb_id || ''))) movie.imdb_id = String(ids.imdb_id);
-                        continueLoad();
-                    }, continueLoad, false, currentBackend, network);
-                    return;
-                }
-                selected.url = onlineURL(selected.url, onlineParams(movie), currentBackend);
-                loadOnline(searchURL(selected.url, currentBackend), false); return;
-            }
-            var ticket = ++generation;
-            network.clear(); season = ''; items = [];
-            message('Ищем видео…');
-            var query = '?source=' + encodeURIComponent(catalogSourceID) + '&id=' + encodeURIComponent(movie.id) +
-                '&media_type=' + encodeURIComponent(mediaType(movie)) + '&namespace=' + encodeURIComponent(namespace(movie));
-            get('/api/streams' + query, function (data) {
-                if (!alive || ticket !== generation) return;
-                if (!data || !Array.isArray(data.streams)) { message('Неверный ответ API: ожидается streams[].', true); return; }
-                items = data.streams.filter(function (item) { return item && typeof item === 'object'; });
-                draw();
-            }, function (error) { if (alive && ticket === generation) message(error, true); });
+            updateQuickChoices([]);
+            loadOnline(searchURL(selected.url, currentBackend), false);
         }
         function discover() {
-            generation++; stopDiscovery();
-            var ticket = discoveryID, saved = Lampa.Storage.get(sourceStorageKey, '');
-            pickingSource = true;
-            network.clear(); discoveryErrors = []; sources = []; sourceID = '';
-            currentBackend = null; onlineStack = []; items = []; voices = []; seasonChoices = [];
-            filter.set('filter', []); updateQuickChoices([]);
-            updateSourceMenu(); message('Загружаем источники…');
-            function valid() { return alive && ticket === discoveryID; }
-            // Discovery outlives the first load. Later replies update only the menu.
-            function publish() {
-                sources = [].concat.apply([], batches).filter(function (s) { return s && s.id !== 'demo'; });
-                function find(id) { return sources.filter(function (s) { return s.id === id; })[0]; }
-                var primary = find('cinema-alloha'), filmix = find('public-fxapi');
-                if (mode === 'all') {
-                    if (filmix) {
-                        filmix.name = 'Filmix • WTCH';
-                        sources.splice(sources.indexOf(filmix), 1); sources.unshift(filmix);
-                    }
-                    if (primary) { sources.splice(sources.indexOf(primary), 1); sources.unshift(primary); }
-                }
-                updateSourceMenu();
-                if (!pickingSource) return;
-                var selected = find(saved) || (!saved && primary);
-                if (!selected && remaining) return;
-                selected = selected || sources[0];
-                if (!selected) { failed(discoveryErrors.join(' • ') || 'Нет настроенных источников для этой карточки.'); return; }
-                pickingSource = false;
-                sourceID = selected.id;
-                load();
+            // Fixed routes: never load a public list of unrelated providers.
+            sources = [];
+            function add(id, name, kind, path) {
+                var connection = {kind: kind, base: kind === 'filmix' ? WTCH : DEVICE_ORIGIN};
+                sources.push({id: id, name: name, connection: connection, url: onlineURL(path, onlineParams(movie), connection)});
             }
-            function failed(error) {
-                if (!valid()) return;
-                sources = []; sourceID = ''; currentBackend = null;
-                items = []; draw();
-                message(error, discover);
-            }
-            var tasks = [], batches = [];
-            if (mode === 'keyless') {
-                if (mediaType(movie) !== 'tv') tasks.push('rutube');
-                tasks.push('veoveo');
-            } else if (mode === 'all' || mode === 'device') {
-                if (mode === 'all' && Lampa.Storage.field('mycinema_cinema') !== 'no') tasks.push('cinema');
-                if (backend('device').host) tasks.push('device');
-                if (Lampa.Storage.field('mycinema_rutube') !== 'no' && mediaType(movie) !== 'tv') tasks.push('rutube');
-                if (mode === 'all') {
-                    if (Lampa.Storage.field('mycinema_veoveo') !== 'no') tasks.push('veoveo');
-                    if (httpURL(backend('direct').base)) tasks.push('direct', 'catalog');
-                    if (httpURL(backend('lampac').base)) tasks.push('lampac');
-                    if (Lampa.Storage.field('mycinema_public') === 'yes') tasks.push('public');
-                }
-            } else tasks.push(mode);
-            var remaining = tasks.length;
-            if (!remaining) { publish(); return; }
-            tasks.forEach(function (kind, index) {
-                var connection = backend(kind), available = [], finished = false;
-                function next() {
-                    if (!valid() || finished) return;
-                    finished = true; batches[index] = available; remaining--; publish();
-                }
-                function client() {
-                    var request = new Lampa.Reguest();
-                    discoveryClients.push(request);
-                    return request;
-                }
-                var label = {cinema: 'Cinema', device: 'На устройстве', direct: 'Свой адаптер', lampac: 'Свой Lampac', public: 'WTCH', catalog: 'Каталог'}[kind] || kind;
-                function error(text) { if (!valid() || finished) return; discoveryErrors.push(label + ': ' + text); next(); }
-                if (kind === 'veoveo') {
-                    available.push({id: 'device-veoveo', name: 'VeoVeo · ТЕСТ', connection: connection,
-                        url: onlineURL(DEVICE_ORIGIN + '/veoveo', onlineParams(movie), connection)});
-                    next(); return;
-                }
-                if (kind === 'rutube') {
-                    available.push({id: 'device-rutube', name: 'Rutube • На устройстве', connection: connection,
-                        url: onlineURL(DEVICE_ORIGIN + '/rutube', onlineParams(movie), connection)});
-                    next(); return;
-                }
-                if (kind === 'device') {
-                    available.push({id: 'device-filmix', name: 'Filmix (до 480p) • На устройстве', connection: connection,
-                        url: onlineURL(DEVICE_ORIGIN + '/filmix', onlineParams(movie), connection)});
-                    next(); return;
-                }
-                if (kind === 'catalog') {
-                    get('/api/sources', function (data) {
-                        if (!valid()) return;
-                        if (!data || !Array.isArray(data.sources)) { error('неверный формат API'); return; }
-                        data.sources.forEach(function (s) {
-                            if (s && s.id && s.id !== 'demo' && typeof s.name === 'string') available.push({id: mode === 'all' ? 'catalog:' + s.id : s.id,
-                                catalogID: s.id, name: s.name + (mode === 'all' ? ' • Каталог' : '')});
-                        });
-                        next();
-                    }, error, client()); return;
-                }
-                var url;
-                try { url = onlineURL(connection.base + (kind === 'direct' ? '/direct/events' : '/lite/events'), Object.assign(onlineParams(movie), {life: 'false', external_ids: 'true'}), connection); }
-                catch (exception) { error(exception.message); return; }
-                readOnline(url, function (data) {
-                    if (!valid()) return;
-                    if (!Array.isArray(data)) { error('не получен список источников'); return; }
-                    data.forEach(function (s, index) {
-                        if (!s || s.show === false || typeof s.url !== 'string' || typeof s.name !== 'string') return;
-                        try { available.push({id: kind + '-' + (s.balanser || index), name: s.name.replace(/<[^>]*>/g, '') + (mode === 'all' && kind !== 'cinema' ? ' • ' + label : ''),
-                            connection: connection, url: onlineURL(s.url, onlineParams(movie), connection)}); }
-                        catch (exception) { /* Skip invalid provider URLs. */ }
-                    });
-                    next();
-                }, error, false, connection, client(), true);
-            });
+            add('public-fxapi', 'Filmix • WTCH', 'filmix', '/lite/fxapi');
+            if (mediaType(movie) !== 'tv') add('device-rutube', 'Rutube', 'rutube', '/rutube');
+            add('device-veoveo', 'VeoVeo', 'veoveo', '/veoveo');
+            var saved = Lampa.Storage.get(sourceStorageKey, '');
+            sourceID = sources.some(function (s) { return s.id === saved; }) ? saved : sources[0].id;
+            load();
         }
         function back() {
             if (onlineStack.length) loadOnline(onlineStack.pop(), false);
@@ -1346,7 +1069,7 @@
                     Lampa.Select.close();
                     if (choice.automatic) Lampa.Storage.set(sourceStorageKey, '');
                     if (choice.refresh || choice.automatic) { discover(); return; }
-                    pickingSource = false; sourceID = choice.source;
+                    sourceID = choice.source;
                     Lampa.Storage.set(sourceStorageKey, sourceID); load();
                 }
                 else if (choice.resetQuality) { Lampa.Select.close(); saveChoice({quality: ''}); updateFilters(); refocus(); }
@@ -1396,7 +1119,7 @@
         };
         this.render = function () { return files.render(); };
         this.pause = this.stop = function () {};
-        this.destroy = function () { alive = false; generation++; stopDiscovery(); playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
+        this.destroy = function () { alive = false; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
     }
 
     function onFull(event) {
@@ -1412,41 +1135,11 @@
     function init() {
         if (initialized) return;
         initialized = true;
-        if (!Lampa.Storage.get('mycinema_wtch_enabled_087', false)) {
-            Lampa.Storage.set('mycinema_public', 'yes');
-            Lampa.Storage.set('mycinema_wtch_enabled_087', true);
-        }
         Lampa.Component.add(ID, Screen);
         Lampa.SettingsApi.addComponent({component: ID, name: NAME, icon: ICON});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_server', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Адрес личного API', description: 'Необязательный сервер пользователя для адаптеров и каталога. Например https://cinema.example.org.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_mode', type: 'select', values: {all: 'Все подключения', keyless: 'Без ключа · Rutube и VeoVeo', cinema: 'Источники Cinema', device: 'Напрямую с устройства', rutube: 'Rutube на устройстве', veoveo: 'VeoVeo · ТЕСТ', direct: 'Адаптеры личного API', public: 'Готовый сервер WTCH', lampac: 'Свой Lampac', catalog: 'Свой каталог'}, default: 'keyless'},
-            field: {name: 'Режим', description: 'Без ключа — Rutube для фильмов, VeoVeo для сериалов и запасного поиска. После смены режима откройте карточку заново.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
-            field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_quality', type: 'select', values: {remember: 'Запоминать выбор', ask: 'Спрашивать каждый раз', best: 'Максимальное'}, default: 'remember'},
-            field: {name: 'Качество видео', description: 'Выбор сохраняется для фильма или сериала отдельно по источникам. Для смены откройте фильтр и выберите «Сбросить качество». Максимальное качество может требовать AV1.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_cinema', type: 'select', values: {yes: 'Да', no: 'Нет'}, default: 'yes'},
-            field: {name: 'Cinema во всех подключениях', description: 'Добавлять источники стороннего сервера Cinema. Можно отключить независимо от остальных подключений.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_cinema_url', type: 'input', values: '', placeholder: 'Не задано', default: CINEMA_SERVER},
-            field: {name: 'Адрес Cinema', description: 'Адрес JSON API Lampac. HTTP может блокироваться браузером; доступность зависит от владельца сервера.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_rutube', type: 'select', values: {yes: 'Да', no: 'Нет'}, default: 'yes'},
-            field: {name: 'Rutube: прямой поиск', description: 'Для фильмов. Поиск и получение потока выполняются на устройстве, без общего сервера и токена.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_filmix_host', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Filmix: HTTPS API', description: 'Экспериментальный прямой доступ с устройства, без общего сервера. Укажите доступный API host Filmix.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_filmix_token', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Filmix: личный токен', description: 'Только токен пользователя этого устройства. Хранится локально, отправляется указанному API Filmix.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_public', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'yes'},
-            field: {name: 'Добавлять WTCH ко всем подключениям', description: 'Необязательный сторонний сервер. Использует HTTP; браузер может блокировать запросы.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_direct_access', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Токен своего API', description: 'access_token из providers.local.json. Токены провайдеров остаются на сервере.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_lampac', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Адрес Lampac', description: 'Ваш сервер, например https://lampac.example.org — без /online.js. Провайдеры загружаются из его API.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_access', type: 'input', values: '', placeholder: 'Не задано', default: ''},
-            field: {name: 'Токен доступа Lampac', description: 'Если сервер требует авторизацию. Это токен вашего Lampac, а не Filmix или Kodik.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_veoveo', type: 'select', values: {yes: 'Да', no: 'Нет'}, default: 'yes'},
-            field: {name: 'VeoVeo · ТЕСТ', description: 'Добавлять гостевой источник без входа во все подключения. Для проверки можно выбрать отдельный режим VeoVeo · ТЕСТ.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.24', component: ID,
+            field: {name: 'Качество Rutube', description: 'Filmix всегда запускает максимальное доступное качество. В VeoVeo качеством управляет плеер.'}});
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.25', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
