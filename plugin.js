@@ -266,6 +266,34 @@
             })});
         });
     }
+    // Keep the original master playlist whenever variants depend on external tracks.
+    function rutubeLevels(text, master) {
+        var levels = {'Авто': master}, seen = {}, lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+        if (lines[0].trim() !== '#EXTM3U' || /#EXT-X-(?:MEDIA:|SESSION-KEY:|DEFINE:)/i.test(text)) return levels;
+        lines.forEach(function (line, i) {
+            if (line.indexOf('#EXT-X-STREAM-INF:') !== 0 || /(?:AUDIO|SUBTITLES|VIDEO)=/i.test(line)) return;
+            var size = line.match(/RESOLUTION=(\d+)x(\d+)/i), path = (lines[i + 1] || '').trim();
+            if (!size || !path || path.charAt(0) === '#' || Number(size[1]) < 1 || Number(size[2]) < 1) return;
+            try {
+                var url = new URL(path, master);
+                if (url.protocol !== 'https:' || url.username || url.password) return;
+                var label = size[1] + '×' + size[2];
+                if (seen[label]) return;
+                seen[label] = true; levels[label] = url.href;
+            } catch (ignore) {}
+        });
+        return levels;
+    }
+    function rutubeStream(network, stream, done) {
+        var finished = false;
+        function finish(text) {
+            if (finished) return;
+            finished = true;
+            done({url: stream, quality: rutubeLevels(text, stream)});
+        }
+        network.timeout(8000);
+        network.native(stream, finish, function () { finish(''); }, false, {dataType: 'text', timeout: 8000});
+    }
     function deviceRutube(params, network, done, failed) {
         var origin = 'https://rutube.ru';
         function api(path, query, callback) {
@@ -314,7 +342,7 @@
                 if (typeof stream !== 'string' || !/^https:\/\//i.test(stream) || !httpURL(stream)) {
                     failed('Rutube не вернул прямой HTTPS HLS-поток. Выберите другое видео.'); return;
                 }
-                done({url: stream, quality: {'Авто': stream}});
+                rutubeStream(network, stream, done);
             }); return;
         }
         if (String(params.serial) === '1') { failed('Прямой поиск Rutube пока поддерживает только фильмы.'); return; }
@@ -615,8 +643,18 @@
             currentOnlineURL = url;
             currentOnlineType = '';
             message('Загружаем видео из источника…');
+            function tryVeo(reason) {
+                if (mode !== 'keyless' || sourceID !== 'device-rutube' || push || queryOverride ||
+                    Lampa.Storage.get(sourceStorageKey, '') === sourceID ||
+                    !sources.some(function (s) { return s.id === 'device-veoveo'; })) return false;
+                sourceID = 'device-veoveo';
+                Lampa.Noty.show(reason + ' Проверяем VeoVeo.');
+                load();
+                return true;
+            }
             readOnline(url, function (data, resolvedURL) {
                 if (!alive || ticket !== generation) return;
+                if (data.type === 'movie' && Array.isArray(data.data) && !data.data.length && tryVeo('Rutube не нашёл фильм.')) return;
                 if (!data.type && Object.keys(data).length === 0) { draw(); return; }
                 if (['movie', 'episode', 'season', 'similar'].indexOf(data.type) < 0 || !Array.isArray(data.data)) {
                     message('Формат ответа не поддерживается. Нужен Lampac с JSON API rjson=true.', function () { loadOnline(url, false); }); return;
@@ -644,7 +682,7 @@
                 if (selectedSeason) saveChoice({season: selectedSeason});
                 draw();
                 enrichEpisodes();
-            }, function (error) { if (alive && ticket === generation) message(error, function () { loadOnline(url, false); }); }, true);
+            }, function (error) { if (alive && ticket === generation && !tryVeo('Rutube недоступен.')) message(error, function () { loadOnline(url, false); }); }, true);
         }
         function enter(item) {
             if (item.browse) {
@@ -709,6 +747,17 @@
             var data = {url: url, title: item.demo ? item.title : (movie.title || movie.name) + ' • ' + episodeTitle(item),
                 subtitles: (Array.isArray(item.subtitles) ? item.subtitles : []).filter(function (sub) { return sub && httpURL(sub.url); })};
             if (httpURL(reserve)) data.url_reserve = reserve;
+            // Keep the requested start URL: Lampa overrides data.quality with its global default.
+            if (/-alloha$/i.test(sourceID)) {
+                var levels = {}, reserves = {};
+                keys.forEach(function (name) {
+                    if (!/^\d{3,4}p?$/i.test(name)) return;
+                    levels[name] = directURL(quality[name]);
+                    var backup = (item.qualityReserve || {})[name] || reserveURL(quality[name]);
+                    if (httpURL(backup)) reserves[name] = backup;
+                });
+                if (levels[key] && Object.keys(levels).length > 1) data.mycinema_levels = {urls: levels, reserves: reserves};
+            }
             if (item.headers) data.headers = item.headers;
             if (item.segments) data.segments = item.segments;
             if (item.hls_manifest_timeout) data.hls_manifest_timeout = item.hls_manifest_timeout;
@@ -748,7 +797,49 @@
                 else resolved(row, url);
             }, failed, true, context.connection, playbackNetwork);
         }
-        function playerClosed() { audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
+        var stallTimer = null, monitored = null;
+        function stopMonitor() {
+            if (stallTimer !== null) clearInterval(stallTimer);
+            stallTimer = null; monitored = null;
+        }
+        function onQuality(event) {
+            var work = Lampa.Player.playdata(), levels = work && work.mycinema_levels;
+            if (!levels || work.mycinema_session !== playbackID || !event || levels.urls[event.name] !== event.url) return;
+            delete work.url_reserve;
+            if (levels.reserves[event.name]) work.url_reserve = levels.reserves[event.name];
+        }
+        function monitorAlloha(work) {
+            if (!alive || !work || work.mycinema_session !== playbackID || !work.mycinema_levels) return;
+            var panel = Lampa.PlayerPanel, urls = work.mycinema_levels.urls;
+            if (typeof panel.quality !== 'function') return;
+            panel.quality(urls, work.url);
+            if (monitored === work) return;
+            stopMonitor();
+            monitored = work;
+            var target = urls['1080p'] || urls['1080'];
+            if (!target || Lampa.Storage.field('mycinema_alloha_recovery') !== 'yes') return;
+            var lastTime = -1, stalled = 0, lastURL = '', lastTick = Date.now();
+            stallTimer = setInterval(function () {
+                if (!alive || playbackID !== work.mycinema_session || Lampa.Player.playdata() !== work) { stopMonitor(); return; }
+                var video = Lampa.PlayerVideo.video(), now = Date.now(), gap = now - lastTick;
+                lastTick = now;
+                var high = Object.keys(urls).some(function (key) { return resolution(key) > 1080 && urls[key] === work.url; });
+                var pos = Number(video && video.currentTime);
+                if (!high || !video || video.paused || video.ended || video.seeking || video.rewind || audioSeeking ||
+                    document.hidden || !(pos > 0) || !(video.readyState < 3) || lastURL !== work.url ||
+                    pos !== lastTime || gap > 3500 || gap < 0) stalled = 0;
+                else stalled += gap;
+                lastURL = work.url; lastTime = pos;
+                if (stalled < 20000) return;
+                clearInterval(stallTimer); stallTimer = null;
+                if (work.timeline) work.timeline.time = pos;
+                Lampa.Noty.show('Alloha: долгая загрузка. Переключаем на 1080p.');
+                panel.listener.send('quality', {name: urls['1080p'] ? '1080p' : '1080', url: target});
+                panel.quality(urls, target);
+            }, 1000);
+        }
+        Lampa.PlayerPanel.listener.follow('quality', onQuality);
+        function playerClosed() { stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
         function configureAudio(data, embedded) {
             if (!alive || !data || data.mycinema_session !== playbackID || !data.mycinema_voiceovers) return;
             embedded = embedded || data.mycinema_native_tracks;
@@ -760,7 +851,7 @@
             if (data && data.mycinema_session === playbackID) delete data.voiceovers;
             configureAudio(data);
         }
-        function playerReady(data) { configureAudio(data); }
+        function playerReady(data) { configureAudio(data); monitorAlloha(data); }
         function playerLoaded() { playerReady(Lampa.Player.playdata()); }
         function nativeAudio(event) {
             var data = Lampa.Player.playdata();
@@ -883,7 +974,7 @@
                             episodeResolving = false;
                             if (error) { entry.url = ''; Lampa.Noty.show(error); }
                             else {
-                                delete entry.url_reserve;
+                                delete entry.url_reserve; delete entry.mycinema_levels;
                                 Object.assign(entry, playbackData(resolved, context.preferred));
                                 entry.mycinema_session = session;
                                 attachVoices(entry, resolved, context, session, inner);
@@ -902,7 +993,7 @@
             remember(Object.assign({}, item, {voice: voice}));
             if (change) {
                 var work = change.work, timeline = work.timeline;
-                ['url_reserve', 'headers', 'segments', 'hls_manifest_timeout', 'translate', 'ffprobe', 'mycinema_native_tracks', 'mycinema_voiceovers', 'playlist'].forEach(function (key) { delete work[key]; });
+                ['url_reserve', 'mycinema_levels', 'headers', 'segments', 'hls_manifest_timeout', 'translate', 'ffprobe', 'mycinema_native_tracks', 'mycinema_voiceovers', 'playlist'].forEach(function (key) { delete work[key]; });
                 Object.assign(work, data);
                 delete work.voiceovers;
                 if (timeline) { work.timeline = timeline; timeline.time = change.time; timeline.continued = false; }
@@ -1001,7 +1092,7 @@
             filter.render().find('.filter--sort > div').text(selected ? selected.name : '');
             filter.render().find('.filter--sort').attr('title', selected ? selected.name : 'Источник');
             var actions = [{title: 'Обновить список', refresh: true}];
-            if (mode === 'all' && Lampa.Storage.get(sourceStorageKey, '')) actions.unshift({title: 'Выбирать автоматически', automatic: true});
+            if ((mode === 'all' || mode === 'keyless') && Lampa.Storage.get(sourceStorageKey, '')) actions.unshift({title: 'Выбирать автоматически', automatic: true});
             filter.set('sort', sources.map(function (s) { return {title: escapeText(s.name), source: s.id, selected: s.id === sourceID}; }).concat(actions));
         }
         function applyView() {
@@ -1051,7 +1142,7 @@
             scroll.clear(); scroll.reset(); last = null;
             updateSourceMenu();
             updateFilters();
-            if (currentBackend && currentBackend.kind === 'rutube') scroll.append($('<div class="mycinema-message"></div>').text('Фильмы Rutube: название совпадает, год отличается не более чем на один. Проверьте год и продолжительность перед просмотром. Качество — Авто.'));
+            if (currentBackend && currentBackend.kind === 'rutube') scroll.append($('<div class="mycinema-message"></div>').text('Фильмы Rutube: название совпадает, год отличается не более чем на один. Проверьте год и продолжительность перед просмотром. Качество можно выбрать, если доступен список потоков.'));
             if (currentBackend && currentBackend.kind === 'veoveo') scroll.append($('<div class="mycinema-message"></div>').text('VeoVeo · ТЕСТ. Аудиодорожки и качество — в меню плеера, если доступны.'));
             if (discoveryErrors.length) scroll.append($('<div class="mycinema-message"></div>').text('Недоступные подключения: ' + discoveryErrors.join(' • ') + '. Для повторной проверки выберите «Обновить список» в меню «Источник».'));
             if (onlineStack.length) scroll.append($('<div class="simple-button selector">Назад к выбору</div>').on('hover:enter', back));
@@ -1159,7 +1250,10 @@
                 message(error, discover);
             }
             var tasks = [], batches = [];
-            if (mode === 'all' || mode === 'device') {
+            if (mode === 'keyless') {
+                if (mediaType(movie) !== 'tv') tasks.push('rutube');
+                tasks.push('veoveo');
+            } else if (mode === 'all' || mode === 'device') {
                 if (mode === 'all' && Lampa.Storage.field('mycinema_cinema') !== 'no') tasks.push('cinema');
                 if (backend('device').host) tasks.push('device');
                 if (Lampa.Storage.field('mycinema_rutube') !== 'no' && mediaType(movie) !== 'tv') tasks.push('rutube');
@@ -1302,7 +1396,7 @@
         };
         this.render = function () { return files.render(); };
         this.pause = this.stop = function () {};
-        this.destroy = function () { alive = false; generation++; stopDiscovery(); playbackID = 0; playerClosed(); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
+        this.destroy = function () { alive = false; generation++; stopDiscovery(); playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
     }
 
     function onFull(event) {
@@ -1326,8 +1420,10 @@
         Lampa.SettingsApi.addComponent({component: ID, name: NAME, icon: ICON});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_server', type: 'input', values: '', placeholder: 'Не задано', default: ''},
             field: {name: 'Адрес личного API', description: 'Необязательный сервер пользователя для адаптеров и каталога. Например https://cinema.example.org.'}});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_mode', type: 'select', values: {all: 'Все подключения', cinema: 'Источники Cinema', device: 'Напрямую с устройства', rutube: 'Rutube на устройстве', veoveo: 'VeoVeo · ТЕСТ', direct: 'Адаптеры личного API', public: 'Готовый сервер WTCH', lampac: 'Свой Lampac', catalog: 'Свой каталог'}, default: 'all'},
-            field: {name: 'Режим', description: 'После смены режима откройте источник заново.'}});
+        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_mode', type: 'select', values: {all: 'Все подключения', keyless: 'Без ключа · Rutube и VeoVeo', cinema: 'Источники Cinema', device: 'Напрямую с устройства', rutube: 'Rutube на устройстве', veoveo: 'VeoVeo · ТЕСТ', direct: 'Адаптеры личного API', public: 'Готовый сервер WTCH', lampac: 'Свой Lampac', catalog: 'Свой каталог'}, default: 'keyless'},
+            field: {name: 'Режим', description: 'Без ключа — Rutube для фильмов, VeoVeo для сериалов и запасного поиска. После смены режима откройте карточку заново.'}});
+        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
+            field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_quality', type: 'select', values: {remember: 'Запоминать выбор', ask: 'Спрашивать каждый раз', best: 'Максимальное'}, default: 'remember'},
             field: {name: 'Качество видео', description: 'Выбор сохраняется для фильма или сериала отдельно по источникам. Для смены откройте фильтр и выберите «Сбросить качество». Максимальное качество может требовать AV1.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_cinema', type: 'select', values: {yes: 'Да', no: 'Нет'}, default: 'yes'},
@@ -1350,7 +1446,7 @@
             field: {name: 'Токен доступа Lampac', description: 'Если сервер требует авторизацию. Это токен вашего Lampac, а не Filmix или Kodik.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_veoveo', type: 'select', values: {yes: 'Да', no: 'Нет'}, default: 'yes'},
             field: {name: 'VeoVeo · ТЕСТ', description: 'Добавлять гостевой источник без входа во все подключения. Для проверки можно выбрать отдельный режим VeoVeo · ТЕСТ.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.22', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.24', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);

@@ -36,6 +36,7 @@ setTimeout(() => {
         assert.ok(settingsBody && settingsBody.find('[data-name="mycinema_mode"]').length);
         assert.equal(settingsBody.find('[data-name="mycinema_server"] .settings-param__value').text(), 'Не задано');
         assert.equal(L.Storage.field('mycinema_quality'), 'remember');
+        assert.equal(L.Storage.field('mycinema_mode'), 'keyless');
         const enabled = L.Controller.enabled;
         L.Controller.enabled = () => ({name: 'settings_component'});
         settingsBody.find('[data-name="mycinema_mode"]').trigger('hover:enter'); select('Готовый сервер WTCH'); L.Select.close();
@@ -279,6 +280,93 @@ setTimeout(() => {
         req = next(); assert.equal(new URL(req.url).host, 'wtch.ch');
         req.ok(rows); noPrimary.screen.destroy(); assert.equal(pending.length, 0);
         console.log('PASS: early saved WTCH and fallback on Cinema failure');
+        L.Storage.set('mycinema_public', 'no');
+        L.Storage.set('mycinema_quality', 'best');
+        assert.equal(L.Storage.field('mycinema_alloha_recovery'), 'no');
+        const rescue = create(card);
+        next().ok(cinema);
+        next().ok({type: 'movie', data: [{method: 'call', url: '/lite/alloha/video', translate: 'Дубляж'}]});
+        enterFilm(rescue);
+        next().ok({url: 'https://cdn.example/high', quality: {
+            '2160p': 'https://cdn.example/high or https://backup.example/high',
+            '1080p': 'https://cdn.example/low or https://backup.example/low',
+            '720p': 'https://cdn.example/small'
+        }});
+        const work = played.at(-1), panel = L.PlayerPanel;
+        assert.equal(work.url, 'https://cdn.example/high');
+        assert.equal(work.quality, undefined);
+        assert.equal(typeof panel.quality, 'function');
+        const video = {currentTime: 4, paused: true, readyState: 2};
+        L.Player.playdata = () => work;
+        L.PlayerVideo.video = () => video;
+        let tick, now = 0, switches = 0, shown;
+        const old = [w.setInterval, w.clearInterval, w.Date.now, panel.quality, panel.listener.send, panel.setTracks];
+        w.setInterval = fn => {tick = fn; return 42;};
+        w.clearInterval = id => {if (id === 42) tick = null;};
+        w.Date.now = () => now;
+        panel.setTracks = () => {};
+        panel.quality = (urls, url) => {shown = url; assert.equal(Object.keys(urls).length, 3);};
+        panel.listener.send = (name, event) => {
+            if (name !== 'quality') return;
+            switches++; work.url = event.url;
+            panel.listener._listeners.quality.find(fn => fn.name === 'onQuality')(event);
+        };
+        L.PlayerVideo.listener._listeners.loadeddata.find(fn => fn.name === 'playerLoaded')();
+        assert.equal(shown, work.url); assert.equal(tick, undefined);
+        L.Player.listener._listeners.destroy.find(fn => fn.name === 'playerClosed')();
+        L.Storage.set('mycinema_alloha_recovery', 'yes');
+        L.PlayerVideo.listener._listeners.loadeddata.find(fn => fn.name === 'playerLoaded')();
+        function advance(n) {for(let j=0;j<n;j++){now+=1000; if (tick) tick();}}
+        advance(25); assert.equal(switches, 0);
+        video.paused = false; video.seeking = true; advance(25); assert.equal(switches, 0);
+        video.seeking = false; video.readyState = 4; advance(25); assert.equal(switches, 0);
+        video.readyState = 2; advance(15); video.currentTime = 8; advance(20); assert.equal(switches, 0);
+        advance(1); assert.equal(switches, 1); assert.equal(shown, 'https://cdn.example/low');
+        assert.equal(work.url_reserve, 'https://backup.example/low');
+        assert.equal(work.timeline.time, 8);
+        advance(30); assert.equal(switches, 1); assert.equal(tick, null);
+        rescue.screen.destroy();
+        [w.setInterval, w.clearInterval, w.Date.now, panel.quality, panel.listener.send, panel.setTracks] = old;
+        console.log('PASS: Alloha in-player levels, opt-in stall recovery, pause/seek, timeline, backup and one-switch limit');
+        L.Storage.set('mycinema_mode','rutube');
+        const ru = create({...card,title:'Клэйфейс',release_date:'2026-01-01'});
+        next().ok({results:[{id:'a'.repeat(32),title:'Клэйфейс (2026)',duration:6535,category:{id:4}}]});
+        const master = 'https://cdn.example/path/master.m3u8?sig=a';
+        function ruStream() {
+            enterFilm(ru); next().ok({video_balancer:{m3u8:master}});
+            const m=next(); assert.equal(m.url,master); return m;
+        }
+        const variants = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x800\nhigh.m3u8?sig=b';
+        ruStream().ok(variants); assert.equal(played.at(-1).url,'https://cdn.example/path/high.m3u8?sig=b');
+        ruStream().fail(); assert.equal(played.at(-1).url,master);
+        ruStream().ok(variants+'\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio"'); assert.equal(played.at(-1).url,master);
+        ru.screen.destroy(); assert.equal(pending.length,0);
+        console.log('PASS: Rutube HLS resolution, relative URIs, signed query, master fallback for CORS and separate audio');
+        L.Storage.set('mycinema_mode','keyless');
+        L.Storage.set('mycinema_cinema','yes'); L.Storage.set('mycinema_public','yes');
+        L.Storage.set('mycinema_filmix_host','https://filmix.example');
+        L.Storage.set('mycinema_server','https://private.example');
+        L.Storage.set('mycinema_lampac','https://private.example');
+        const free = create(card);
+        req = next(); assert.equal(new URL(req.url).hostname, 'rutube.ru');
+        assert.equal(pending.length, 0);
+        req.ok({results:[]});
+        req = next(); assert.equal(new URL(req.url).hostname,'sargeryz.github.io');
+        assert.doesNotMatch(req.url,/token|private/); assert.equal(pending.length,0);
+        req.fail({status:503});
+        menu(free.html,'.filter--sort'); select('Rutube • На устройстве');
+        req = next(); assert.equal(new URL(req.url).hostname,'rutube.ru'); req.ok({results:[]});
+        assert.equal(pending.length,0,'explicit choice prevents auto switch');
+        free.screen.destroy();
+        const serial = create(movie);
+        req = next(); assert.equal(new URL(req.url).hostname,'sargeryz.github.io');
+        assert.equal(pending.length,0); serial.screen.destroy();
+        L.Storage.set('mycinema_source_keyless','');
+        const offline = create(card);
+        next().fail({status:502}); req = next();
+        assert.equal(new URL(req.url).hostname,'sargeryz.github.io');
+        assert.equal(pending.length,0); offline.screen.destroy();
+        console.log('PASS: keyless isolation, fallback on empty and HTTP failure, manual pin and series routing');
         console.log('Native Lampa:', L.Manifest.app_version);
     } catch (error) {console.error(error.stack); process.exitCode = 1;} finally {dom.window.close();}
 }, 200);
