@@ -156,7 +156,8 @@
     }
     function onlineURL(value, params, connection) {
         var url = new URL(String(value).replace(/\{localhost\}/g, connection.base), connection.base + '/');
-        if ((connection.kind === 'alloha' && !/^\/(?:lite\/alloha(?:\/video)?|externalids)\/?$/.test(url.pathname)) ||
+        if ((connection.kind === 'rezka' && !/^\/lite\/filmixrezka(?:\/video)?\/?$/.test(url.pathname)) ||
+            (connection.kind === 'alloha' && !/^\/(?:lite\/alloha(?:\/video)?|externalids)\/?$/.test(url.pathname)) ||
             url.origin !== connection.base || url.username || url.password ||
             (connection.kind === 'filmix' && !/^\/lite\/fxapi(?:\/video)?\/?$/.test(url.pathname))) {
             throw new Error('Недопустимый адрес запроса источника.');
@@ -400,18 +401,27 @@
         var seasonChoices = [], selectedSeason = '', queryOverride = object.clarification ? object.search || '' : '';
         var metadata = {}, metadataPending = {}, globalSearch = false, historyRow = null, autoSeasonOpened = false;
         var voiceRestoreAttempts = 0, externalIDsTried = {}, stallTimer = null, monitored = null;
-        var compactUI = Lampa.Storage.value('mycinema_compact_ui', 'true') !== 'false', viewButton;
-
+        var resumeRow, restoreFocus = true, lastPlayed = null, jumpSeason = true;
+        var listCache = [], standby = null, standbyTimer, preferTimer;
+        var recoveryNetwork = new Lampa.Reguest(), playingContext;
+        function favorite() { return Lampa.Storage.get('mycinema_favorite_voice', ''); }
+        function rememberVoice(name) {
+            if (name && mediaType(movie) === 'tv') Lampa.Storage.set('mycinema_favorite_voice', streamLabel(name));
+        }
+        function sharedKey() { return 'series|' + movieKey(movie); }
+        function sharedChoice() { return choices()[sharedKey()] || {}; }
+        function initialSeason() { return String(sharedChoice().season || savedChoice().season || ''); }
         function choiceKey() { return sourceID + '|' + movieKey(movie); }
         function choices() { return Lampa.Storage.cache('mycinema_choices', 300, {}); }
         function savedChoice() { return choices()[choiceKey()] || {}; }
         function saveChoice(update) {
             var saved = choices(), key = choiceKey();
+            if (mediaType(movie) === 'tv' && update.season) saved[sharedKey()] = {season: update.season};
             saved[key] = Object.assign({}, saved[key] || {}, update);
             Lampa.Storage.set('mycinema_choices', saved);
         }
         function forgetChoice() {
-            var saved = choices(); delete saved[choiceKey()];
+            var saved = choices(); delete saved[sharedKey()]; saved[choiceKey()] = {ignoreFavorite: true};
             Lampa.Storage.set('mycinema_choices', saved);
         }
         function episodeTitle(item) {
@@ -504,7 +514,7 @@
                 if (connection.kind === 'veoveo') { deviceVeoVeo(params, transport, function (data) { done(data, url); }, failed); return; }
                 if (connection.kind === 'rutube') { deviceRutube(params, transport, function (data) { done(data, url); }, failed); return; }
             }
-            var requestTimeout = 30000;
+            var requestTimeout = 16000;
             var started = Date.now();
             transport.timeout(requestTimeout);
             transport.native(url, function (data) {
@@ -530,7 +540,67 @@
                     'Проверьте доступ к серверу из сети устройства; возможны ограничения сети, TLS или CORS.'));
             }, false, {dataType: 'json', timeout: requestTimeout});
         }
+        // Per-card cache. Playback resolution and retries never use this cache.
+        function cacheList(url, data, resolved) {
+            if (!data || !Array.isArray(data.data) || !data.data.length) return;
+            listCache = listCache.filter(function (entry) { return entry.url !== url && entry.until > Date.now(); });
+            listCache.push({url: url, data: JSON.stringify(data), resolved: resolved,
+                until: Date.now() + (data.type === 'season' ? 120000 : 30000)});
+            if (listCache.length > 10) listCache.shift();
+        }
+        function cancelStandby() {
+            clearTimeout(standbyTimer); clearTimeout(preferTimer);
+            var prior = standby; standby = null;
+            if (prior) prior.network.clear();
+        }
+        function loadList(url, done, failed) {
+            var cached = listCache.filter(function (entry) { return entry.url === url && entry.until > Date.now(); })[0];
+            if (cached) { done(JSON.parse(cached.data), cached.resolved); return; }
+            var choice = sources.filter(function (entry) { return entry.connection.kind === 'alloha'; })[0];
+            var ticket = generation;
+            if (sourceID === 'public-fxapi' && !queryOverride && !onlineStack.length &&
+                !Lampa.Storage.get(sourceStorageKey, '') && choice && choice.connection.kind === 'alloha') {
+                var job = {network: new Lampa.Reguest(), ready: false, expired: false, pending: false};
+                standby = job;
+                function promote() {
+                    if (standby !== job || !job.ready || !job.expired || !alive || generation !== ticket) return;
+                    sourceID = choice.id; load();
+                }
+                function lookup() {
+                    if (standby !== job) return;
+                    job.pending = true;
+                    function miss() {
+                        job.pending = false;
+                        if (standby === job && job.fallback) job.fallback();
+                    }
+                    readOnline(choice.url, function (data, resolved) {
+                        if (standby !== job || !Array.isArray(data.data) || !data.data.length ||
+                            ['movie','season','episode'].indexOf(data.type) < 0) { miss(); return; }
+                        job.pending = false;
+                        cacheList(choice.url, data, resolved); job.ready = true; promote();
+                    }, miss, true, choice.connection, job.network);
+                }
+                standbyTimer = setTimeout(lookup, 1200);
+                preferTimer = setTimeout(function () { job.expired = true; promote(); }, 6000);
+            }
+            function waitForBackup(resume) {
+                if (!job || standby !== job || !job.pending) return false;
+                job.expired = true;
+                job.fallback = function () { cancelStandby(); resume(); };
+                return true;
+            }
+            readOnline(url, function (data, resolved) {
+                if (!alive || generation !== ticket) return;
+                if ((!Array.isArray(data.data) || !data.data.length) && waitForBackup(function () { done(data, resolved); })) return;
+                cancelStandby(); cacheList(url, data, resolved); done(data, resolved);
+            }, function (error) {
+                if (!alive || generation !== ticket) return;
+                if (waitForBackup(function () { failed(error); })) return;
+                cancelStandby(); failed(error);
+            }, true);
+        }
         function loadOnline(url, push) {
+            cancelStandby();
             var ticket = ++generation;
             if (push) voices = [];
             resolving = false; network.clear(); items = []; season = '';
@@ -541,14 +611,14 @@
             function fallback() {
                 if (push || queryOverride || onlineStack.length || Lampa.Storage.get(sourceStorageKey, '') === sourceID) return false;
                 var index = sources.map(function (s) { return s.id; }).indexOf(sourceID);
-                if (index < 0 || !sources[index + 1]) return false;
+                if (index < 0 || !sources[index + 1] || sources[index + 1].connection.kind === 'rezka') return false;
                 var next = sources[index + 1];
                 Lampa.Noty.show(sources[index].name + ' не вернул видео. Проверяем ' + next.name + '.');
                 sourceID = next.id;
                 load();
                 return true;
             }
-            readOnline(url, function (data, resolvedURL) {
+            loadList(url, function (data, resolvedURL) {
                 if (!alive || ticket !== generation) return;
                 if (['movie', 'episode', 'season', 'similar'].indexOf(data.type) < 0 || !Array.isArray(data.data)) {
                     if (!fallback()) message('Источник не вернул список видео.', load);
@@ -573,20 +643,33 @@
                     }
                 }
                 if (data.type === 'episode' && items.length && items[0].season != null) selectedSeason = String(items[0].season);
-                var wanted = savedChoice().voice;
-                var voice = voices.filter(function (entry) { return entry.name === wanted; })[0];
+                var wanted = savedChoice().voice || (!savedChoice().ignoreFavorite && favorite());
+                var voice = voices.filter(function (entry) { return wanted && streamLabel(entry.name) === streamLabel(wanted); })[0];
                 if (voice && !voice.active && voiceRestoreAttempts < 1 && (data.type === 'episode' || data.type === 'movie')) {
                     voiceRestoreAttempts++;
                     loadOnline(voice.url, false); return;
                 }
+                if (data.type === 'episode' && items.length && jumpSeason) {
+                    jumpSeason = false;
+                    var finalEpisode = items.slice().sort(function (a,b) { return Number(b.episode) - Number(a.episode); })[0];
+                    var progress = timelineFor(finalEpisode);
+                    var followingSeason = seasonChoices.filter(function (entry) { return Number(entry.season) === Number(selectedSeason) + 1; })[0];
+                    if (followingSeason && progress && Number(progress.percent) > 90 && !items.some(function (item) {
+                        var record = timelineFor(item);
+                        return record && record.updated > progress.updated;
+                    })) {
+                        selectedSeason = followingSeason.season; voiceRestoreAttempts = 0; voices = [];
+                        loadOnline(followingSeason.online_url, false); return;
+                    }
+                }
                 if (selectedSeason) saveChoice({season: selectedSeason});
                 draw();
                 enrichEpisodes();
-            }, function (error) { if (alive && ticket === generation && !fallback()) message(error, function () { loadOnline(url, false); }); }, true);
+            }, function (error) { if (alive && ticket === generation && !fallback()) message(error, function () { loadOnline(url, false); }); });
         }
         function enter(item) {
             if (item.browse) {
-                if (item.kind === 'similar') { seasonChoices = []; selectedSeason = String(savedChoice().season || ''); autoSeasonOpened = false; voiceRestoreAttempts = 0; }
+                if (item.kind === 'similar') { seasonChoices = []; selectedSeason = initialSeason(); autoSeasonOpened = false; voiceRestoreAttempts = 0; }
                 loadOnline(item.url, true); return;
             }
             if (item.method !== 'call') { play(item, null, '720p'); return; }
@@ -682,9 +765,11 @@
                 else resolved(row, url);
             }, failed, true, context.connection, playbackNetwork);
         }
+        var cancelRecoverySeek = function () {};
         function stopMonitor() {
             if (stallTimer !== null) clearInterval(stallTimer);
             stallTimer = null; monitored = null;
+            recoveryNetwork.clear(); cancelRecoverySeek();
         }
         function onQuality(event) {
             var work = Lampa.Player.playdata(), levels = work && work.mycinema_levels;
@@ -693,33 +778,123 @@
             if (levels.reserves[event.name]) work.url_reserve = levels.reserves[event.name];
         }
         function playerLevels(work) {
-            if (!alive || !work || work.mycinema_session !== playbackID || !work.mycinema_levels) return;
-            var panel = Lampa.PlayerPanel, urls = work.mycinema_levels.urls;
-            if (typeof panel.quality !== 'function') return;
-            panel.quality(urls, work.url);
-            if (sourceID !== 'cinema-alloha' || monitored === work) return;
+            if (!alive || !work || work.mycinema_session !== playbackID) return;
+            var panel = Lampa.PlayerPanel;
+            if (work.mycinema_levels && panel.quality) panel.quality(work.mycinema_levels.urls, work.url);
+            if (monitored === work || Lampa.Storage.field('mycinema_recovery') === 'no') return;
             stopMonitor();
             monitored = work;
-            var target = urls['1080p'] || urls['1080'];
-            if (!target || Lampa.Storage.field('mycinema_alloha_recovery') !== 'yes') return;
-            var lastTime = -1, stalled = 0, lastURL = '', lastTick = Date.now();
+            var context = playingContext, previous = -1, stalled = 0, tick = Date.now(), busy = false;
+            var refreshed = false, reserveUsed = false, reduced = false, startPos = Number(work.timeline && work.timeline.time) || 0, stable = 0;
+            function valid() { return alive && monitored === work && playbackID === work.mycinema_session && Lampa.Player.playdata() === work; }
+            function offer() {
+                if (!valid()) return;
+                stopMonitor();
+                Lampa.Select.show({title: 'Видео не загружается', items: [{title: 'Выбрать другой источник', change: true}, {title: 'Остаться в плеере'}],
+                    onBack: function () { Lampa.Player.toggle(); },
+                    onSelect: function (option) {
+                        if (!option.change || !alive || Lampa.Player.playdata() !== work) { Lampa.Player.toggle(); return; }
+                        Lampa.Player.close();
+                        if (work.timeline && work.timeline.handler && startPos > 0) {
+                            var duration = Number(work.timeline.duration) || 0;
+                            work.timeline.handler(duration ? startPos * 100 / duration : work.timeline.percent, startPos, duration);
+                        }
+                        listCache = []; refocus();
+                        if (isActive()) filter.render().find('.filter--sort').trigger('hover:enter');
+                    }});
+            }
+            function restart(url, reason) {
+                if (!valid() || !httpURL(url)) return;
+                busy = true; stalled = 0;
+                var timer;
+                function seek() {
+                    cancelRecoverySeek();
+                    if (valid() && startPos > 0) {
+                        if (work.timeline) work.timeline.continued = true;
+                        Lampa.PlayerVideo.to(startPos);
+                    }
+                }
+                cancelRecoverySeek = function () {
+                    clearTimeout(timer); Lampa.PlayerVideo.listener.remove('loadeddata', seek);
+                    cancelRecoverySeek = function () {}; busy = false; stalled = 0;
+                };
+                Lampa.PlayerVideo.listener.follow('loadeddata', seek);
+                timer = setTimeout(function () { cancelRecoverySeek(); if (valid()) retry(); }, 18000);
+                if (work.timeline && startPos > 0) work.timeline.time = startPos;
+                Lampa.Noty.show(reason);
+                panel.listener.send('flow', {url: url});
+            }
+            function retry() {
+                if (!valid()) return;
+                var urls = work.mycinema_levels && work.mycinema_levels.urls || {};
+                var level = Object.keys(urls).filter(function (key) { return urls[key] === work.url; })[0];
+                if (!reduced && resolution(level) > 1080 && (urls['1080p'] || urls['1080']) &&
+                    sourceID === 'cinema-alloha' && Lampa.Storage.field('mycinema_alloha_recovery') === 'yes') {
+                    reduced = true; delete work.url_reserve;
+                    restart(urls['1080p'] || urls['1080'], 'Alloha · переход на 1080p'); return;
+                }
+                if (!refreshed && context) {
+                    refreshed = true; busy = true;
+                    var original = work.url, frozenAt = previous;
+                    var index = context.rows.filter(function (row) {
+                        return !row.browse && (work.episode != null ? String(row.episode) === String(work.episode) &&
+                            String(row.season) === String(work.season) : row === context.selected);
+                    })[0];
+                    function current() {
+                        if (!valid()) return false;
+                        busy = false;
+                        var video = Lampa.PlayerVideo.video();
+                        return work.url === original && video && !video.paused && !video.seeking && !video.ended &&
+                            !document.hidden && Number(video.currentTime) === frozenAt && video.readyState < 3;
+                    }
+                    function failed() { if (current()) retry(); }
+                    function fresh(data, url) {
+                        if (!current()) return;
+                        var item = resolvedItem(data, url, index), result = playbackData(item, level || '720p');
+                        if (!httpURL(result.url)) { retry(); return; }
+                        if (result.mycinema_levels) work.mycinema_levels = result.mycinema_levels;
+                        else delete work.mycinema_levels;
+                        if (result.url_reserve) work.url_reserve = result.url_reserve;
+                        restart(result.url, 'Обновляем ссылку на видео');
+                    }
+                    if (!index) { failed(); return; }
+                    if (index.method === 'call') readOnline(index.url, fresh, failed, false, context.connection, recoveryNetwork);
+                    else readOnline(context.listURL, function (result, url) {
+                        if (!Array.isArray(result.data)) { failed(); return; }
+                        var matches = result.data.filter(function (row) {
+                            return row && (index.episode != null ? String(row.e) === String(index.episode) && (row.s == null || String(row.s) === String(index.season)) :
+                                (row.voice_name || streamLabel(row.translate) || row.name || row.title) === (index.voice || index.title));
+                        });
+                        if (matches.length === 1 && matches[0].method !== 'call') fresh(matches[0], url);
+                        else failed();
+                    }, failed, true, context.connection, recoveryNetwork);
+                    return;
+                }
+                if (!reserveUsed && httpURL(work.url_reserve) && work.url_reserve !== work.url) {
+                    reserveUsed = true;
+                    var reserve = work.url_reserve; delete work.url_reserve;
+                    restart(reserve, 'Включаем резервную ссылку'); return;
+                }
+                offer();
+            }
             stallTimer = setInterval(function () {
-                if (!alive || playbackID !== work.mycinema_session || Lampa.Player.playdata() !== work) { stopMonitor(); return; }
-                var video = Lampa.PlayerVideo.video(), now = Date.now(), gap = now - lastTick;
-                lastTick = now;
-                var high = Object.keys(urls).some(function (key) { return resolution(key) > 1080 && urls[key] === work.url; });
+                if (!valid()) { stopMonitor(); return; }
+                var video = Lampa.PlayerVideo.video(), now = Date.now(), gap = now - tick;
+                tick = now;
                 var pos = Number(video && video.currentTime);
-                if (!high || !video || video.paused || video.ended || video.seeking || video.rewind || audioSeeking ||
-                    document.hidden || !(pos > 0) || !(video.readyState < 3) || lastURL !== work.url ||
-                    pos !== lastTime || gap > 3500 || gap < 0) stalled = 0;
+                if (busy || !video || video.paused || video.ended || video.seeking || video.rewind || audioSeeking ||
+                    episodeResolving || document.hidden || !isFinite(pos) || gap > 3500 || gap < 0) {
+                    stalled = stable = 0; previous = pos; return;
+                }
+                if (pos > previous && video.readyState >= 3) {
+                    stable += gap;
+                    if (stable >= 60000) refreshed = reserveUsed = reduced = false;
+                } else stable = 0;
+                if (pos > 0) startPos = pos;
+                if (pos !== previous || video.readyState >= 3) stalled = 0;
                 else stalled += gap;
-                lastURL = work.url; lastTime = pos;
-                if (stalled < 20000) return;
-                clearInterval(stallTimer); stallTimer = null;
-                if (work.timeline) work.timeline.time = pos;
-                Lampa.Noty.show('Alloha: долгая загрузка. Переключаем на 1080p.');
-                panel.listener.send('quality', {name: urls['1080p'] ? '1080p' : '1080', url: target});
-                panel.quality(urls, target);
+                previous = pos;
+                if (stalled >= 20000) { stalled = 0; retry(); }
             }, 1000);
         }
         Lampa.PlayerPanel.listener.follow('quality', onQuality);
@@ -742,6 +917,11 @@
             if (data && data.mycinema_session === playbackID) data.mycinema_native_tracks = event && event.tracks;
             configureAudio(data, event && event.tracks);
         }
+        function afterClose(event) {
+            if (!alive || !event || !event.data || event.data.mycinema_session !== playbackID) return;
+            restoreFocus = true; refocus();
+        }
+        Lampa.Player.listener.follow('close', afterClose);
         Lampa.Player.listener.follow('destroy', playerClosed);
         Lampa.Player.listener.follow('start', playerStart);
         Lampa.Player.listener.follow('ready', playerReady);
@@ -788,7 +968,7 @@
                         if (!httpURL(playbackData(resolved, context.preferred).url)) { failed('В выбранной озвучке нет ссылки на видео.'); return; }
                         var video = Lampa.PlayerVideo.video(), time = video ? Number(video.currentTime) || 0 : Number(work.timeline && work.timeline.time) || 0;
                         var paused = video && video.paused;
-                        items = rows; voices = newVoices; currentOnlineURL = listURL;
+                        rememberVoice(option.name); items = rows; voices = newVoices; currentOnlineURL = listURL;
                         draw(true);
                         play(Object.assign({}, resolved, {voice: option.name}), {work: work, time: time, paused: paused,
                             context: {connection: context.connection, listURL: listURL, rows: rows, voices: newVoices, voice: option.name, preferred: context.preferred}});
@@ -827,11 +1007,16 @@
             playerClosed();
             function remember(row) {
                 if (row.demo || !alive || session !== playbackID) return;
+                lastPlayed = row; restoreFocus = true;
                 var update = {};
                 if (row.season != null) update.season = String(row.season);
                 if (row.voice) update.voice = row.voice;
                 saveChoice(update);
             }
+            playingContext = context;
+            context.selected = context.rows.filter(function (row) {
+                return row === item || (item.episode == null && (row.id === item.id || row.voice && row.voice === item.voice));
+            })[0] || item;
             data.mycinema_session = session;
             attachVoices(data, item, context, session, inner);
             var voice = item.voice || activeVoice(), seen = Object.create(null);
@@ -941,9 +1126,9 @@
             var labels = [];
             if (rating > 0 && rating <= 10) labels.push('★ ' + rating.toFixed(1));
             if (date) labels.push(dateText(date));
-            if (voice && voice !== title) labels.push(streamLabel(voice));
+            if ((item.episode == null || !activeVoice()) && voice && voice !== title) labels.push(streamLabel(voice));
             if (item.info && item.episode == null) labels.push(item.info);
-            if (item.episode != null && !labels.length) labels.push('Сезон ' + item.season + ' • Серия ' + item.episode);
+
             row.find('.mycinema-title').text(title).attr('title', title);
             row.find('.mycinema-info').text(labels.join(' • '));
             row.find('.mycinema-duration').text(durationText(item.duration || (episode.runtime ? episode.runtime * 60 : 0)));
@@ -954,7 +1139,7 @@
             decorateArtwork(row, item);
             if (!item.demo && !item.browse && Lampa.Timeline && typeof Lampa.Timeline.render === 'function') {
                 var timeline = timelineFor(item);
-                if (timeline) row.find('.mycinema-progress').empty().append(Lampa.Timeline.render(timeline));
+                if (timeline) row.find('.mycinema-progress').css('width', Math.min(100, Math.max(0, Number(timeline.percent) || 0)) + '%');
             }
         }
         function updateHistory() {
@@ -963,8 +1148,22 @@
                 return {item: item, timeline: timelineFor(item)};
             }).filter(function (entry) { return entry.timeline && (Number(entry.timeline.time) > 0 || Number(entry.timeline.percent) > 0); });
             viewed.sort(function (a, b) { return (b.timeline.updated || 0) - (a.timeline.updated || 0); });
-            var resume = viewed[0];
-            historyRow.find('.mycinema-history-text').text(resume ? 'Продолжить: ' + (episodeMetadata(resume.item).name || resume.item.title || 'Видео') : 'Нет истории просмотра');
+            var resume = viewed[0], next = false;
+            if (resume && resume.item.episode != null && Number(resume.timeline.percent) > 90) {
+                var following = items.filter(function (row) {
+                    return String(row.season) === String(resume.item.season) && Number(row.episode) > Number(resume.item.episode);
+                }).sort(function (a,b) { return Number(a.episode) - Number(b.episode); })[0];
+                resume = following ? {item: following, timeline: timelineFor(following) || {}} : null;
+                next = true;
+            }
+            if (resume && resume.item.episode == null && savedChoice().voice) {
+                var dubbed = items.filter(function (entry) { return !entry.browse && entry.voice === savedChoice().voice; })[0];
+                if (dubbed) resume.item = dubbed;
+            }
+            if (resume && resume.item.episode == null && Number(resume.timeline.percent) > 90) resume = null;
+            historyRow.toggle(!!resume);
+            resumeRow = resume && resume.item;
+            historyRow.find('.mycinema-history-text').text(resume ? (next ? 'Следующая серия · ' : 'Продолжить · ') + (episodeMetadata(resume.item).name || resume.item.title || 'Видео') : '');
             historyRow.toggleClass('selector', !!resume).toggleClass('mycinema-history--empty', !resume).off('hover:enter');
             historyRow.find('.mycinema-history-time').text(resume && resume.timeline.time ? durationText(Number(resume.timeline.time)) : '');
             if (resume) historyRow.on('hover:enter', function () { enter(resume.item); });
@@ -979,10 +1178,6 @@
             var actions = [{title: 'Обновить список', refresh: true}];
             if (Lampa.Storage.get(sourceStorageKey, '')) actions.unshift({title: 'Выбирать автоматически', automatic: true});
             filter.set('sort', sources.map(function (s) { return {title: escapeText(s.name), source: s.id, selected: s.id === sourceID}; }).concat(actions));
-        }
-        function applyView() {
-            files.render().toggleClass('mycinema-compact', !!compactUI);
-            if (viewButton) viewButton.text('Вид').attr('title', compactUI ? 'Компактный вид. Нажмите для обычного.' : 'Обычный вид. Нажмите для компактного.');
         }
         // Lampa.Filter.show reopens the parent menu after a nested selection.
         // Return to the episode list instead, once the new results arrive.
@@ -1022,9 +1217,6 @@
             scroll.clear(); scroll.reset(); last = null;
             updateSourceMenu();
             updateFilters();
-            if (currentBackend && currentBackend.kind === 'rutube') scroll.append($('<div class="mycinema-message"></div>').text('Фильмы Rutube: название совпадает, год отличается не более чем на один. Проверьте год и продолжительность перед просмотром. Качество можно выбрать, если доступен список потоков.'));
-            if (currentBackend && currentBackend.kind === 'veoveo') scroll.append($('<div class="mycinema-message"></div>').text('VeoVeo. Аудиодорожки и качество — в меню плеера, если доступны.'));
-            if (onlineStack.length) scroll.append($('<div class="simple-button selector">Назад к выбору</div>').on('hover:enter', back));
             historyRow = $('<div class="mycinema-history"><div class="mycinema-history-icon">' + ICON + '</div><div class="mycinema-history-text"></div><div class="mycinema-history-time"></div></div>');
             historyRow.on('hover:focus', function () { last = historyRow[0]; scroll.update(historyRow, true); });
             scroll.append(historyRow);
@@ -1036,7 +1228,7 @@
                 (currentOnlineType === 'similar' ? 'VeoVeo: фильм не найден в индексе этого источника. Уточните название или выберите другой источник.' : 'VeoVeo: источник не вернул доступных видео для выбранного фильма или сезона. Выберите другой источник.') :
                 'Для этой карточки видео не найдено. Выберите другой источник или добавьте фильм в каталог сервера.'));
             visible.forEach(function (item) {
-                var row = $('<div class="mycinema-row selector"><div class="mycinema-thumb"><div class="mycinema-number"></div></div><div class="mycinema-body"><div class="mycinema-title"></div><div class="mycinema-info"></div><div class="mycinema-progress"></div></div><div class="mycinema-meta"><div class="mycinema-duration"></div><div class="mycinema-quality"></div></div></div>');
+                var row = $('<div class="mycinema-row selector"><div class="mycinema-thumb"><div class="mycinema-number"></div><div class="mycinema-progress"></div></div><div class="mycinema-body"><div class="mycinema-title"></div><div class="mycinema-info"></div></div><div class="mycinema-meta"><div class="mycinema-duration"></div><div class="mycinema-quality"></div></div></div>');
                 row.data('mycinema-item', item);
                 row.find('.mycinema-thumb').toggleClass('mycinema-thumb--episode', item.episode != null);
                 row.find('.mycinema-number').text(item.browse ? '›' : item.episode != null ? ('0' + item.episode).slice(-Math.max(2, String(item.episode).length)) : '▶');
@@ -1046,17 +1238,18 @@
                 scroll.append(row);
                 if (!last) last = row[0];
             });
+            restoreFocus = true;
             if (!quiet) refocus();
         }
         function load() {
-            playbackID = 0; playbackNetwork.clear(); playerClosed();
-            onlineStack = []; voices = []; seasonChoices = []; selectedSeason = String(savedChoice().season || ''); autoSeasonOpened = false; voiceRestoreAttempts = 0; resolving = false; currentOnlineURL = '';
+            cancelStandby(); playbackID = 0; playbackNetwork.clear(); playerClosed();
+            onlineStack = []; voices = []; seasonChoices = []; selectedSeason = initialSeason(); autoSeasonOpened = false; voiceRestoreAttempts = 0; resolving = false; currentOnlineURL = '';
             var selected = sources.filter(function (s) { return s.id === sourceID; })[0];
             currentBackend = selected && selected.connection;
             updateSourceMenu(); filter.set('filter', []); filter.chosen('filter', []);
             var needsIDs = currentBackend.kind === 'alloha' &&
                 ['tmdb', 'cub'].indexOf(namespace(movie)) >= 0 && /^\d+$/.test(String(movie.id)) && (!movie.kinopoisk_id || !movie.imdb_id);
-            if (needsIDs && !externalIDsTried[currentBackend.base]) {
+            if (needsIDs && !externalIDsTried[currentBackend.base] && !listCache.some(function (entry) { return entry.url === selected.url && entry.until > Date.now(); })) {
                 externalIDsTried[currentBackend.base] = true;
                 var lookupTicket = ++generation;
                 network.clear(); message('Уточняем карточку фильма…');
@@ -1080,24 +1273,22 @@
             // Fixed routes: never load a public list of unrelated providers.
             sources = [];
             function add(id, name, kind, path) {
-                var connection = {kind: kind, base: kind === 'filmix' ? WTCH : kind === 'alloha' ? ALLOHA : DEVICE_ORIGIN};
+                var connection = {kind: kind, base: kind === 'filmix' || kind === 'rezka' ? WTCH : kind === 'alloha' ? ALLOHA : DEVICE_ORIGIN};
                 sources.push({id: id, name: name, connection: connection, url: onlineURL(path, onlineParams(movie), connection)});
             }
             add('public-fxapi', 'Filmix', 'filmix', '/lite/fxapi');
             add('cinema-alloha', 'Alloha', 'alloha', '/lite/alloha');
             if (mediaType(movie) !== 'tv') add('device-rutube', 'Rutube', 'rutube', '/rutube');
             add('device-veoveo', 'VeoVeo', 'veoveo', '/veoveo');
+            add('public-rezka', 'Filmix Rezka', 'rezka', '/lite/filmixrezka');
             var saved = Lampa.Storage.get(sourceStorageKey, '');
             sourceID = sources.some(function (s) { return s.id === saved; }) ? saved : sources[0].id;
             load();
         }
-        function back() {
-            if (onlineStack.length) loadOnline(onlineStack.pop(), false);
-            else Lampa.Activity.backward();
-        }
+        function back() { Lampa.Activity.backward(); }
         this.create = function () {
             files.render().addClass('mycinema-screen');
-            applyView();
+            files.render().addClass('mycinema-compact');
             files.appendHead(filter.render().addClass('mycinema-toolbar')); files.appendFiles(scroll.render());
             filter.render().on('hover:focus', '.selector', function () { scroll.minus(files.render().find('.explorer__files-head')); });
             scroll.minus(files.render().find('.explorer__files-head'));
@@ -1116,18 +1307,19 @@
                 if (type === 'sort') {
                     Lampa.Select.close();
                     if (choice.automatic) Lampa.Storage.set(sourceStorageKey, '');
-                    if (choice.refresh || choice.automatic) { discover(); return; }
+                    if (choice.refresh || choice.automatic) { listCache = []; externalIDsTried = {}; discover(); return; }
                     sourceID = choice.source;
                     Lampa.Storage.set(sourceStorageKey, sourceID); load();
                 }
-                else if (choice.reset) { forgetChoice(); load(); }
+                else if (choice.reset) { listCache = []; jumpSeason = false; forgetChoice(); load(); }
                 else if (subchoice) {
                     choice.items.forEach(function (entry) { entry.selected = entry === subchoice; });
                     choice.subtitle = subchoice.title;
+                    jumpSeason = false;
                     if (choice.kind === 'voice') {
                         voices.forEach(function (voice) { voice.active = voice.url === subchoice.online_url; });
                         var selectedVoice = voices.filter(function (voice) { return voice.active; })[0];
-                        if (selectedVoice) saveChoice({voice: selectedVoice.name});
+                        if (selectedVoice) { rememberVoice(selectedVoice.name); saveChoice({voice: selectedVoice.name}); }
                         voiceRestoreAttempts = 1;
                         loadOnline(subchoice.online_url, false);
                     } else if (subchoice.online_url) {
@@ -1137,16 +1329,19 @@
                 }
             };
             if (filter.addButtonBack) filter.addButtonBack();
-            viewButton = $('<div class="simple-button selector mycinema-view-toggle"></div>').on('hover:enter', function () {
-                compactUI = !compactUI; Lampa.Storage.set('mycinema_compact_ui', compactUI); applyView();
-                scroll.minus(files.render().find('.explorer__files-head'));
-            });
-            filter.render().find('.torrent-filter').append(viewButton); applyView();
             return this.render();
         };
         this.start = function () {
             if (!isActive()) return;
             updateMetadata(); updateHistory();
+            if (restoreFocus && items.length) {
+                restoreFocus = false;
+                scroll.render().find('.mycinema-row').each(function () {
+                    var item = $(this).data('mycinema-item');
+                    if (item === resumeRow || (!resumeRow && lastPlayed && item.episode != null &&
+                        String(item.season) === String(lastPlayed.season) && String(item.episode) === String(lastPlayed.episode))) last = this;
+                });
+            }
             Lampa.Controller.add('content', {
                 toggle: function () { Lampa.Controller.collectionSet(files.render()); Lampa.Controller.collectionFocus(last || false, files.render()); },
                 up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else Lampa.Controller.toggle('head'); },
@@ -1156,7 +1351,10 @@
                     if (!toolbar && filter.get('filter').length) openFilter();
                     else if (Navigator.canmove('right')) Navigator.move('right');
                 },
-                left: function () { if (Navigator.canmove('left')) Navigator.move('left'); else files.toggle(); },
+                left: function () {
+                    if (filter.render().find('.selector.focus').length && Navigator.canmove('left')) Navigator.move('left');
+                    else filter.render().find('.filter--sort').trigger('hover:enter');
+                },
                 back: back
             });
             Lampa.Controller.toggle('content');
@@ -1164,7 +1362,7 @@
         };
         this.render = function () { return files.render(); };
         this.pause = this.stop = function () {};
-        this.destroy = function () { alive = false; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
+        this.destroy = function () { alive = false; cancelStandby(); listCache = []; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('close', afterClose); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
     }
 
     function onFull(event) {
@@ -1182,9 +1380,11 @@
         initialized = true;
         Lampa.Component.add(ID, Screen);
         Lampa.SettingsApi.addComponent({component: ID, name: NAME, icon: ICON});
+        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'yes'},
+            field: {name: 'Восстановление просмотра', description: 'При зависании на 20 секунд обновить ссылку и попробовать резервную, если она есть.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.28', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.0', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
@@ -1199,7 +1399,7 @@
             '.mycinema-body{flex:1;min-width:0;padding:0 1.25em}.mycinema-title{font-size:1.45em;line-height:1.25;margin-bottom:.8em;overflow-wrap:break-word}' +
             '.mycinema-info{opacity:.82;font-size:.9em;line-height:1.5}.mycinema-meta{align-self:stretch;flex-shrink:0;text-align:right;min-width:4em;max-width:8em;padding-top:.35em}' +
             '.mycinema-duration{font-size:1.05em}.mycinema-quality{opacity:.75;font-size:.9em;line-height:1.4;margin-top:1.2em;overflow-wrap:break-word}' +
-            '.mycinema-message{padding:.8em .4em;line-height:1.5;opacity:.7;font-size:.9em}.mycinema-progress{margin-top:.65em}' +
+            '.mycinema-message{padding:.8em .4em;line-height:1.5;opacity:.7;font-size:.9em}.mycinema-progress{position:absolute;bottom:0;left:0;height:.24em;background:#4fc3ff;width:0;z-index:2}' +
             '.mycinema-history{display:flex;align-items:center;gap:.8em;margin:.8em 0 1.2em;padding:.85em 1em;border:.15em solid transparent;border-radius:.25em;background:rgba(255,255,255,.07)}' +
             '.mycinema-history.focus{border-color:#fff}.mycinema-history-icon{width:1.4em;height:1.4em;flex-shrink:0}.mycinema-history-icon svg{width:100%;height:100%}' +
             '.mycinema-history-text{flex:1}.mycinema-history-time{opacity:.7}.mycinema-history--empty{opacity:.75}' +
@@ -1216,7 +1416,6 @@
             ".mycinema-compact .mycinema-meta{align-self:center;min-width:4em;max-width:10em;padding:0}" +
             ".mycinema-compact .mycinema-duration{font-size:.9em;opacity:.75}" +
             ".mycinema-compact .mycinema-quality{font-size:.75em;opacity:1;margin-top:.4em;line-height:1.4;color:#c9d7eb}" +
-            ".mycinema-compact .mycinema-progress{margin-top:.4em}" +
             ".mycinema-screen .mycinema-toolbar{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__content,.mycinema-toolbar .scroll__body{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__body{transform:none!important}" +
@@ -1227,7 +1426,6 @@
             ".mycinema-compact .filter--sort>span{font-size:.65em;opacity:.6;margin:0}" +
             ".mycinema-compact .filter--sort>div{margin:0;padding:0;background:transparent;font-size:1em;max-width:100%}" +
             ".mycinema-screen .torrent-filter>.filter--search{flex:0 0 2.8em;justify-content:center;padding:.4em}" +
-            ".mycinema-screen .torrent-filter>.mycinema-view-toggle{flex:0 0 auto;white-space:nowrap}" +
             ".mycinema-screen .torrent-filter>.filter--filter{flex:1 1 8em}" +
             ".mycinema-screen .filter--sort.focus>div{white-space:normal;overflow-wrap:break-word}" +
             '</style>').appendTo('head');
