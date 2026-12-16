@@ -1181,15 +1181,30 @@
         }
         // Lampa.Filter.show reopens the parent menu after a nested selection.
         // Return to the episode list instead, once the new results arrive.
+        var filterOptions = [];
+        // Lampa may skip translating a mouse click into hover:enter. Handle it once,
+        // before Lampa schedules its delayed synthetic event on the same element.
+        function bindFilterClick(item) {
+            var node = item[0];
+            if (!node || node.mycinemaClick) return;
+            node.mycinemaClick = true;
+            node.addEventListener('click', function (event) {
+                if (event.button > 0 || !alive || !isActive()) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                item.trigger('hover:enter');
+            }, true);
+        }
         function openFilter() {
-            var options = filter.get('filter');
+            if (!alive || !isActive()) return;
+            var options = filterOptions;
             if (!options || !options.length) return;
             Lampa.Select.show({
-                title: 'Фильтр', items: options, onBack: refocus,
+                title: 'Фильтр', items: options, onBack: refocus, onDraw: bindFilterClick,
                 onSelect: function (option) {
                     if (!option.items) { filter.onSelect('filter', option); return; }
                     Lampa.Select.show({
-                        title: option.title, items: option.items, onBack: openFilter,
+                        title: option.title, items: option.items, onBack: openFilter, onDraw: bindFilterClick,
                         onSelect: function (entry) { filter.onSelect('filter', option, entry); }
                     });
                 }
@@ -1210,6 +1225,7 @@
             })) : []);
             if (seasonOptions.length) options.unshift({title: 'Сезон', subtitle: escapeText(selectedSeason || season || 'Все сезоны'), noselect: true, kind: 'season', items: seasonOptions});
             if (options.length) options.push({title: 'Сбросить фильтр', reset: true, noselect: true});
+            filterOptions = options;
             filter.set('filter', options);
             filter.chosen('filter', [selectedSeason || season ? 'Сезон: ' + escapeText(selectedSeason || season) : '', escapeText(streamLabel(activeVoice()))].filter(Boolean));
         }
@@ -1246,6 +1262,7 @@
             onlineStack = []; voices = []; seasonChoices = []; selectedSeason = initialSeason(); autoSeasonOpened = false; voiceRestoreAttempts = 0; resolving = false; currentOnlineURL = '';
             var selected = sources.filter(function (s) { return s.id === sourceID; })[0];
             currentBackend = selected && selected.connection;
+            filterOptions = [];
             updateSourceMenu(); filter.set('filter', []); filter.chosen('filter', []);
             var needsIDs = currentBackend.kind === 'alloha' &&
                 ['tmdb', 'cub'].indexOf(namespace(movie)) >= 0 && /^\d+$/.test(String(movie.id)) && (!movie.kinopoisk_id || !movie.imdb_id);
@@ -1293,7 +1310,9 @@
             filter.render().on('hover:focus', '.selector', function () { scroll.minus(files.render().find('.explorer__files-head')); });
             scroll.minus(files.render().find('.explorer__files-head'));
             filter.render().find('.filter--search').insertAfter(filter.render().find('.filter--filter'));
-            filter.render().find('.filter--filter').off('hover:enter').on('hover:enter', openFilter);
+            var filterButton = filter.render().find('.filter--filter');
+            filterButton.off('hover:enter').on('hover:enter', openFilter);
+            bindFilterClick(filterButton);
             filter.onBack = refocus;
             filter.onSearch = function (query, flags) {
                 query = String(query || '').trim();
@@ -1348,7 +1367,7 @@
                 down: function () { Navigator.move('down'); },
                 right: function () {
                     var toolbar = filter.render().find('.selector.focus').length;
-                    if (!toolbar && filter.get('filter').length) openFilter();
+                    if (!toolbar && filterOptions.length) openFilter();
                     else if (Navigator.canmove('right')) Navigator.move('right');
                 },
                 left: function () {
@@ -1384,7 +1403,7 @@
             field: {name: 'Восстановление просмотра', description: 'При зависании на 20 секунд обновить ссылку и попробовать резервную, если она есть.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.0', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.1', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
@@ -1426,7 +1445,7 @@
             ".mycinema-compact .filter--sort>span{font-size:.65em;opacity:.6;margin:0}" +
             ".mycinema-compact .filter--sort>div{margin:0;padding:0;background:transparent;font-size:1em;max-width:100%}" +
             ".mycinema-screen .torrent-filter>.filter--search{flex:0 0 2.8em;justify-content:center;padding:.4em}" +
-            ".mycinema-screen .torrent-filter>.filter--filter{flex:1 1 8em}" +
+            ".mycinema-screen .torrent-filter>.filter--filter{flex:1 1 8em;cursor:pointer;pointer-events:auto}" +
             ".mycinema-screen .filter--sort.focus>div{white-space:normal;overflow-wrap:break-word}" +
             '</style>').appendTo('head');
     }

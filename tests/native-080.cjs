@@ -13,7 +13,7 @@ w.localStorage.setItem('language', 'ru');
 for (const file of ['vender/jquery/jquery.js', 'vender/navigator/navigator.js', 'vender/keypad/keypad.js']) w.eval(fs.readFileSync(path.join(runtime, file), 'utf8'));
 w.$.ajax = o => {setTimeout(() => o.error && o.error({status: 0}, 'abort'), 0); return {abort() {}};};
 try {w.eval(fs.readFileSync(process.argv[3] || path.join(runtime, 'app.min.js'), 'utf8'));} catch (_) {}
-setTimeout(() => {
+setTimeout(async () => {
     try {
         w.appready = true;
         w.eval(fs.readFileSync(path.join(__dirname, '../plugin.js'), 'utf8'));
@@ -96,7 +96,10 @@ setTimeout(() => {
         function metadata() {
             if (pending[0] && pending[0].url.includes('/tv/100088/season/')) next().ok({episodes: [1, 2, 3].map(e => ({episode_number: e, name: 'Название серии ' + e, runtime: 52, air_date: '2023-01-15', vote_average: 8.2, still_path: e === 1 ? '/episode-1.jpg' : null}))});
         }
+        const flush = ms => new Promise(resolve=>setTimeout(resolve,ms));
+        L.Controller.observe();
         const tv = create();
+        await flush(0);
         let req = seasons(discover()); assert.equal(new URL(req.url).searchParams.get('s'), '1');
         episodeResponse(req);
         assert.match(tv.html.find('.mycinema-row img').eq(1).attr('src'), /\/card-backdrop\.jpg$/, 'card artwork is available before optional metadata');
@@ -146,10 +149,30 @@ setTimeout(() => {
             assert.doesNotMatch(tv.html.find('.mycinema-info').text(),/Студия/);
             content.left(); assert.match($('.selectbox').text(),/Filmix Rezka/); L.Select.close();
         }
-        menu(tv.html, '.filter--filter'); select('Перевод'); select('Студия B'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B'); episodeResponse(req, 1, 'B');
-        menu(tv.html, '.filter--filter'); select('Сезон'); select('2 сезон'); req = next(); assert.equal(new URL(req.url).searchParams.get('s'), '2');
+        const button = tv.html.find('.filter--filter')[0];
+        const click = node => node.dispatchEvent(new w.MouseEvent('click',{bubbles:true,cancelable:true,button:0}));
+        await flush(0);
+        function clickOption(title) {
+            const row = $('.selectbox .selector').toArray().find(el => el.textContent.trim().split('\n')[0] === title);
+            assert.ok(row, 'missing filter item ' + title);
+            click(row.querySelector('.selectbox-item__title') || row);
+        }
+        click(button.querySelector('span'));
+        await flush(60);
+        assert.ok(L.Select.opened(), 'clicking the filter label must open the menu');
+        clickOption('Перевод'); clickOption('Студия B'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B'); episodeResponse(req, 1, 'B');
+        click(button.querySelector('div')); await flush(60);
+        assert.ok(L.Select.opened(), 'clicking the current season must open the menu');
+        clickOption('Сезон'); clickOption('2 сезон'); req = next(); assert.equal(new URL(req.url).searchParams.get('s'), '2');
         episodeResponse(req, 2, 'A'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B', 'voice preference restores after changing seasons');
-        episodeResponse(req, 2, 'B'); metadata(); tv.screen.destroy();
+        episodeResponse(req, 2, 'B'); metadata();
+        await flush(60);
+        assert.equal(L.Select.opened(),false,'click must not reopen filter');
+        click(button); await flush(60);
+        assert.ok(L.Select.opened());L.Select.close();
+        assert.equal(L.Select.opened(),false,'single click opens only one dialog');
+        console.log('PASS: native clicks on filter, label, badge, season and translation');
+        tv.screen.destroy();
         const restored = create(); req = seasons(discover()); assert.equal(new URL(req.url).searchParams.get('s'), '2');
         episodeResponse(req, 2, 'A'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B'); episodeResponse(req, 2, 'B'); metadata();
         menu(restored.html, '.filter--filter'); select('Сбросить фильтр'); req = seasons(next()); assert.equal(new URL(req.url).searchParams.get('s'), '1'); episodeResponse(req); metadata();
