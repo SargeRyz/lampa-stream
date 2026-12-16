@@ -750,8 +750,12 @@
                     if (completed(timeline)) timeline = Object.assign({}, timeline, {time: 0, percent: 0});
                     // Some Lampa builds round both timestamps to whole seconds.
                     // Keep the last unfinished second resumable until playback ends.
+                    // The native player mutates timeline.time during initial buffering.
+                    data.mycinema_resume = Number(timeline.time) || 0;
                     var save = timeline.handler;
                     if (save) timeline.handler = function (percent, time, duration) {
+                        if (progressState && progressState.work.timeline === timeline && progressState.target > 0 &&
+                            Number(time) < progressState.target && !timeline.continued_bloc) return;
                         if (duration > 0 && time < duration) {
                             percent = Math.min(99, percent);
                             if (Math.round(time) === Math.round(duration)) time = Math.max(0, Math.round(duration) - 1);
@@ -916,9 +920,12 @@
             }, 1000);
         }
         Lampa.PlayerPanel.listener.follow('quality', onQuality);
-        var lateResume = null, boundVideo = null;
+        var progressState = null, boundVideo = null;
         function detachEnd() {
-            if (boundVideo) boundVideo.removeEventListener('ended', markEnd, true);
+            if (boundVideo) {
+                boundVideo.removeEventListener('ended', markEnd, true);
+                boundVideo.removeEventListener('pause', savePosition);
+            }
             boundVideo = null;
         }
         function markEnd(event) {
@@ -927,26 +934,66 @@
                 !video.ended || !work.timeline || work.timeline.stop_recording) return;
             var duration = Number(video.duration);
             if (!(duration > 0 && isFinite(duration))) return;
+            if (progressState && progressState.work === work) progressState = null;
+            work.mycinema_resume = 0;
             work.timeline.duration = work.timeline.time = duration;
             work.timeline.percent = 100;
             if (work.timeline.handler) work.timeline.handler(100, duration, duration);
         }
-        // Native Lampa resumes only below 90%. Respect its 'start over' and 'ask' controls.
-        function resumeCredits(event) {
-            var work = lateResume;
-            if (!work || !event || !event.duration || work !== Lampa.Player.playdata()) return;
-            var record = work.timeline;
-            if (record.waiting_for_user) return;
-            lateResume = null;
-            if (!alive || work.mycinema_session !== playbackID || record.continued_bloc || record.stop_recording ||
-                Lampa.Storage.field('player_timecode') === 'again' || audioSeeking || completed(record)) return;
-            var time = Number(record.time);
-            if (time > 0 && time < event.duration && Number(event.current) < 10 && time > Number(event.current)) {
-                record.continued = true;
-                Lampa.PlayerVideo.to(time);
-            }
+        function track(work) {
+            if (!work.timeline || !playbackID || work.mycinema_session !== playbackID) return;
+            var target = completed(work.timeline) ? 0 : Number(work.mycinema_resume || work.timeline.time) || 0;
+            progressState = {work: work, target: target, position: target, duration: Number(work.timeline.duration) || 0,
+                saved: Date.now(), attempts: 0, lastTry: 0, dirty: false};
         }
-        function playerClosed() { lateResume = null; detachEnd(); stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
+        function savePosition() {
+            var state = progressState;
+            if (!state || !state.dirty || !state.duration || state.target) return;
+            var record = state.work.timeline;
+            if (!record.handler || record.stop_recording || record.waiting_for_user) return;
+            state.saved = Date.now();
+            state.dirty = false;
+            record.time = state.work.mycinema_resume = state.position;
+            record.duration = state.duration;
+            record.percent = Math.min(99, Math.round(100 * state.position / state.duration));
+            record.handler(record.percent, record.time, record.duration);
+        }
+        function onProgress(event) {
+            var state = progressState;
+            if (!state || !alive || !event || audioSeeking || state.work.mycinema_session !== playbackID ||
+                state.work !== Lampa.Player.playdata()) return;
+            var record = state.work.timeline, duration = Number(event.duration), pos = Number(event.current);
+            if (!isFinite(duration) || duration <= 0 || !isFinite(pos) || pos < 0 || record.stop_recording) return;
+            if (record.continued_bloc) state.target = 0;
+            else if (record.waiting_for_user) return;
+            var video = Lampa.PlayerVideo.video();
+            if (video && (video.seeking || video.rewind)) return;
+            if (state.target > 0) {
+                if (state.target >= duration || Math.abs(pos - state.target) < 0.75 || (pos > 10 && pos < state.target - 5 && pos < duration - 16)) {
+                    state.target = 0;
+                } else if (pos < state.target) {
+                    // Retry a seek ignored before the stream became seekable, without looping.
+                    if (state.attempts && Date.now() - state.lastTry < 1500) return;
+                    if (state.attempts >= 3) {
+                        state.target = 0;
+                        Lampa.Noty.show('Поток не поддержал переход к сохранённой позиции.');
+                    } else {
+                        state.lastTry = Date.now(); state.attempts++;
+                        record.time = state.target;
+                        record.continued = true;
+                        Lampa.PlayerVideo.to(state.target);
+                        return;
+                    }
+                } else state.target = 0;
+            }
+            if (pos <= 0 || pos >= duration) return;
+            state.position = pos; state.duration = duration; state.dirty = true;
+            if (Date.now() - state.saved >= 15000) savePosition();
+        }
+        function playerClosed() {
+            savePosition(); progressState = null;
+            detachEnd(); stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek();
+        }
         function configureAudio(data, embedded) {
             if (!alive || !data || data.mycinema_session !== playbackID || !data.mycinema_voiceovers) return;
             embedded = embedded || data.mycinema_native_tracks;
@@ -957,7 +1004,7 @@
         function playerStart(data) {
             if (data && data.mycinema_session === playbackID) {
                 delete data.voiceovers;
-                lateResume = data.timeline && data.timeline.percent >= 90 && !completed(data.timeline) ? data : null;
+                track(data);
             }
             configureAudio(data);
         }
@@ -965,11 +1012,13 @@
         function playerLoaded() {
             var work = Lampa.Player.playdata();
             if (!work || work.mycinema_session !== playbackID) return;
+            if (!progressState || progressState.work !== work) track(work);
             detachEnd();
             var video = Lampa.PlayerVideo.video();
             if (video && video.addEventListener && video.removeEventListener) {
                 boundVideo = video;
                 video.addEventListener('ended', markEnd, true);
+                video.addEventListener('pause', savePosition);
             }
             playerReady(work);
         }
@@ -980,6 +1029,7 @@
         }
         function afterClose(event) {
             if (!alive || !event || !event.data || event.data.mycinema_session !== playbackID) return;
+            if (progressState && progressState.work === event.data) playerClosed();
             restoreFocus = true; refocus();
         }
         Lampa.Player.listener.follow('close', afterClose);
@@ -988,7 +1038,7 @@
         Lampa.Player.listener.follow('ready', playerReady);
         Lampa.PlayerVideo.listener.follow('tracks', nativeAudio);
         Lampa.PlayerVideo.listener.follow('loadeddata', playerLoaded);
-        Lampa.PlayerVideo.listener.follow('timeupdate', resumeCredits);
+        Lampa.PlayerVideo.listener.follow('timeupdate', onProgress);
         function attachVoices(data, item, context, session, inner) {
             // Keep native track detection enabled; real multi-track streams take priority.
             if (item.demo) return;
@@ -1128,6 +1178,9 @@
                 Object.assign(work, data);
                 delete work.voiceovers;
                 if (timeline) { work.timeline = timeline; timeline.time = change.time; timeline.continued = false; }
+                work.mycinema_resume = change.time;
+                track(work);
+                if (progressState) progressState.target = 0;
                 configureAudio(work);
                 var timer;
                 function seek() {
@@ -1443,7 +1496,7 @@
         };
         this.render = function () { return files.render(); };
         this.pause = this.stop = function () {};
-        this.destroy = function () { alive = false; cancelStandby(); listCache = []; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('close', afterClose); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('timeupdate', resumeCredits); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
+        this.destroy = function () { alive = false; cancelStandby(); listCache = []; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('close', afterClose); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('timeupdate', onProgress); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
     }
 
     function onFull(event) {
@@ -1465,7 +1518,7 @@
             field: {name: 'Восстановление просмотра', description: 'При зависании на 20 секунд обновить ссылку и попробовать резервную, если она есть.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.2', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.3', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);

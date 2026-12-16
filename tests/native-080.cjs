@@ -380,6 +380,70 @@ setTimeout(async () => {
         spare.screen.destroy();L.Select.close();L.Storage.set('mycinema_source_simple','');
         w.Date.now=oldNow;w.setInterval=oldInterval;L.PlayerVideo.video=oldVideo;L.Player.playdata=oldPlaydata;L.PlayerVideo.to=oldTo;
         console.log('PASS: paused playback, stall, refresh, position, reserve and source prompt');
+        // Drive the player events without calling timeline.handler to seed the saved point.
+        let currentWork, element, seeks=[];
+        L.Player.playdata=()=>currentWork; L.PlayerVideo.video=()=>element;
+        L.PlayerVideo.to=t=>{seeks.push(t);};
+        function openMedia(tv, id, alternative=false) {
+            L.Storage.set('mycinema_source_simple',alternative?'cinema-alloha':'public-fxapi');
+            const view=create({...(tv?movie:card),source:'playback',id});
+            if(tv) {
+                const r=seasons(next(),alternative?'alloha':'fxapi');
+                r.ok({type:'episode',data:[{method:'play',name:'1 серия',s:1,e:1,url:'https://test.example/ep.mp4'}]});
+            } else next().ok({type:'movie',data:[{method:'play',translate:'Кино',url:'https://test.example/movie.mp4'}]});
+            enterFilm(view);
+            currentWork=played.at(-1);
+            element=new w.EventTarget();
+            Object.assign(element,{duration:3600,currentTime:0,paused:false,seeking:false});
+            L.Player.listener.send('start',currentWork);
+            L.PlayerVideo.listener.send('loadeddata',{});
+            return view;
+        }
+        function frame(time) {
+            element.currentTime=time;
+            L.PlayerVideo.listener.send('timeupdate',{duration:3600,current:time});
+        }
+        function leave(view) {
+            const closing=currentWork;
+            currentWork=null;
+            L.Player.listener.send('destroy',{});
+            L.Player.listener.send('close',{data:closing});
+            view.screen.destroy();
+        }
+        for(const [tv,id,offset] of [[false,601,832],[true,602,7],[true,603,1975]]) {
+            seeks=[];
+            const opening=openMedia(tv,id);
+            frame(0);frame(offset-1);
+            const realNow=w.Date.now;
+            w.Date.now=()=>realNow()+16000;
+            frame(offset);
+            w.Date.now=realNow;
+            assert.equal(L.Timeline.view(currentWork.timeline.hash).time,offset,'periodic checkpoint');
+            frame(offset+1);
+            if(tv) element.dispatchEvent(new w.Event('pause'));
+            assert.deepEqual(seeks,[]);
+            leave(opening);
+            const again=openMedia(tv,id,tv);
+            assert.equal(currentWork.timeline.time,offset+1);
+            currentWork.timeline.time=0;
+            frame(0);
+            assert.deepEqual(seeks,[offset+1]);
+            frame(offset+1);frame(offset+6);
+            frame(23);
+            assert.deepEqual(seeks,[offset+1],'manual rewind is respected');
+            leave(again);
+            const third=openMedia(tv,id);
+            assert.equal(currentWork.timeline.time,23);
+            currentWork.timeline.waiting_for_user=true;frame(0);
+            assert.deepEqual(seeks,[offset+1]);
+            currentWork.timeline.waiting_for_user=false;
+            currentWork.timeline.continued_bloc=true;frame(0);frame(3);
+            assert.deepEqual(seeks,[offset+1],'explicit restart');
+            leave(third);
+        }
+        L.PlayerVideo.video=oldVideo;L.Player.playdata=oldPlaydata;L.PlayerVideo.to=oldTo;
+        L.Storage.set('mycinema_source_simple','');
+        console.log('PASS: save on pause and exit, seek after reopen for movies, episodes, source switch, rewind and explicit restart');
         if (process.env.FILMIX_FIXTURE) {
             const [m,t,e] = JSON.parse(fs.readFileSync(process.env.FILMIX_FIXTURE));
             function expected(row) {
