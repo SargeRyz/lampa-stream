@@ -984,11 +984,27 @@
             files.render().toggleClass('mycinema-compact', !!compactUI);
             if (viewButton) viewButton.text('Вид').attr('title', compactUI ? 'Компактный вид. Нажмите для обычного.' : 'Обычный вид. Нажмите для компактного.');
         }
+        // Lampa.Filter.show reopens the parent menu after a nested selection.
+        // Return to the episode list instead, once the new results arrive.
+        function openFilter() {
+            var options = filter.get('filter');
+            if (!options || !options.length) return;
+            Lampa.Select.show({
+                title: 'Фильтр', items: options, onBack: refocus,
+                onSelect: function (option) {
+                    if (!option.items) { filter.onSelect('filter', option); return; }
+                    Lampa.Select.show({
+                        title: option.title, items: option.items, onBack: openFilter,
+                        onSelect: function (entry) { filter.onSelect('filter', option, entry); }
+                    });
+                }
+            });
+        }
         function updateFilters() {
             var seasons = [];
             items.forEach(function (item) { if (item.season != null && seasons.indexOf(String(item.season)) < 0) seasons.push(String(item.season)); });
             seasons.sort(function (a, b) { return Number(a) - Number(b); });
-            var options = [{title: 'Сбросить фильтр', reset: true, noselect: true}];
+            var options = [];
             if (voices.length) options.push({title: 'Перевод', subtitle: escapeText(streamLabel(activeVoice())), noselect: true, kind: 'voice', items: voices.map(function (voice) {
                 return {title: escapeText(streamLabel(voice.name) || 'Перевод'), online_url: voice.url, selected: !!voice.active};
             })});
@@ -997,23 +1013,9 @@
             }) : (seasons.length ? [{title: 'Все сезоны', season: '', selected: !season}].concat(seasons.map(function (s) {
                 return {title: 'Сезон ' + escapeText(s), season: s, selected: season === s};
             })) : []);
-            if (seasonOptions.length) options.push({title: 'Сезон', subtitle: escapeText(selectedSeason || season || 'Все сезоны'), noselect: true, kind: 'season', items: seasonOptions});
-            filter.set('filter', options.length > 1 ? options : []);
-            // Keep both controls in the same navigation collection as the episodes.
-            if (currentOnlineType === 'episode') options.slice().reverse().forEach(function (option) {
-                if (option.kind !== 'season' && option.kind !== 'voice') return;
-                var label = option.kind === 'season' ? 'Сезон' : 'Перевод';
-                var value = option.kind === 'season' ? selectedSeason || season || 'Все сезоны' : streamLabel(activeVoice());
-                var button = $('<div class="simple-button selector mycinema-inline"></div>')
-                    .addClass('mycinema-inline-' + option.kind).text(label + ' · ' + (value || 'Выбрать'));
-                button.on('hover:focus', function () { last = button[0]; scroll.update(button, true); });
-                button.on('hover:enter', function () {
-                    Lampa.Select.show({title: label, items: option.items, onBack: refocus,
-                        onSelect: function (entry) { filter.onSelect('filter', option, entry); }});
-                });
-                scroll.append(button);
-                if (!last) last = button[0];
-            });
+            if (seasonOptions.length) options.unshift({title: 'Сезон', subtitle: escapeText(selectedSeason || season || 'Все сезоны'), noselect: true, kind: 'season', items: seasonOptions});
+            if (options.length) options.push({title: 'Сбросить фильтр', reset: true, noselect: true});
+            filter.set('filter', options);
             filter.chosen('filter', [selectedSeason || season ? 'Сезон: ' + escapeText(selectedSeason || season) : '', escapeText(streamLabel(activeVoice()))].filter(Boolean));
         }
         function draw(quiet) {
@@ -1081,7 +1083,7 @@
                 var connection = {kind: kind, base: kind === 'filmix' ? WTCH : kind === 'alloha' ? ALLOHA : DEVICE_ORIGIN};
                 sources.push({id: id, name: name, connection: connection, url: onlineURL(path, onlineParams(movie), connection)});
             }
-            add('public-fxapi', 'Filmix • WTCH', 'filmix', '/lite/fxapi');
+            add('public-fxapi', 'Filmix', 'filmix', '/lite/fxapi');
             add('cinema-alloha', 'Alloha', 'alloha', '/lite/alloha');
             if (mediaType(movie) !== 'tv') add('device-rutube', 'Rutube', 'rutube', '/rutube');
             add('device-veoveo', 'VeoVeo', 'veoveo', '/veoveo');
@@ -1100,6 +1102,7 @@
             filter.render().on('hover:focus', '.selector', function () { scroll.minus(files.render().find('.explorer__files-head')); });
             scroll.minus(files.render().find('.explorer__files-head'));
             filter.render().find('.filter--search').insertAfter(filter.render().find('.filter--filter'));
+            filter.render().find('.filter--filter').off('hover:enter').on('hover:enter', openFilter);
             filter.onBack = refocus;
             filter.onSearch = function (query, flags) {
                 query = String(query || '').trim();
@@ -1117,9 +1120,8 @@
                     sourceID = choice.source;
                     Lampa.Storage.set(sourceStorageKey, sourceID); load();
                 }
-                else if (choice.reset) { Lampa.Select.close(); forgetChoice(); load(); }
+                else if (choice.reset) { forgetChoice(); load(); }
                 else if (subchoice) {
-                    Lampa.Select.close();
                     choice.items.forEach(function (entry) { entry.selected = entry === subchoice; });
                     choice.subtitle = subchoice.title;
                     if (choice.kind === 'voice') {
@@ -1149,7 +1151,11 @@
                 toggle: function () { Lampa.Controller.collectionSet(files.render()); Lampa.Controller.collectionFocus(last || false, files.render()); },
                 up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else Lampa.Controller.toggle('head'); },
                 down: function () { Navigator.move('down'); },
-                right: function () { if (Navigator.canmove('right')) Navigator.move('right'); else filter.show('Источник', 'sort'); },
+                right: function () {
+                    var toolbar = filter.render().find('.selector.focus').length;
+                    if (!toolbar && filter.get('filter').length) openFilter();
+                    else if (Navigator.canmove('right')) Navigator.move('right');
+                },
                 left: function () { if (Navigator.canmove('left')) Navigator.move('left'); else files.toggle(); },
                 back: back
             });
@@ -1178,7 +1184,7 @@
         Lampa.SettingsApi.addComponent({component: ID, name: NAME, icon: ICON});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.27', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.28', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
@@ -1211,7 +1217,6 @@
             ".mycinema-compact .mycinema-duration{font-size:.9em;opacity:.75}" +
             ".mycinema-compact .mycinema-quality{font-size:.75em;opacity:1;margin-top:.4em;line-height:1.4;color:#c9d7eb}" +
             ".mycinema-compact .mycinema-progress{margin-top:.4em}" +
-            ".mycinema-screen .mycinema-inline{display:flex;white-space:normal;margin-bottom:.5em;overflow-wrap:anywhere}" +
             ".mycinema-screen .mycinema-toolbar{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__content,.mycinema-toolbar .scroll__body{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__body{transform:none!important}" +
