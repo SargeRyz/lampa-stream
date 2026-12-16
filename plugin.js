@@ -372,7 +372,7 @@
             }), headers: raw.headers, season: raw.s, episode: raw.e, poster: directURL(raw.img || raw.thumbnail, base),
             date: raw.air_date || '', rating: raw.vote_average, qualityLabel: maxLabel || '',
             audioTracks: audioTracks(raw), ffprobe: raw.ffprobe,
-            segments: raw.segments, duration: raw.duration, browse: method === 'link', hls_manifest_timeout: raw.hls_manifest_timeout};
+            duration: raw.duration, browse: method === 'link', hls_manifest_timeout: raw.hls_manifest_timeout};
     }
     function mediaType(movie) { return movie.media_type === 'tv' || movie.first_air_date || movie.name ? 'tv' : 'movie'; }
     function namespace(movie) { return movie.source || 'tmdb'; }
@@ -654,7 +654,7 @@
                     var finalEpisode = items.slice().sort(function (a,b) { return Number(b.episode) - Number(a.episode); })[0];
                     var progress = timelineFor(finalEpisode);
                     var followingSeason = seasonChoices.filter(function (entry) { return Number(entry.season) === Number(selectedSeason) + 1; })[0];
-                    if (followingSeason && progress && Number(progress.percent) > 90 && !items.some(function (item) {
+                    if (followingSeason && completed(progress) && !items.some(function (item) {
                         var record = timelineFor(item);
                         return record && record.updated > progress.updated;
                     })) {
@@ -690,12 +690,17 @@
             ['id', 'title', 'season', 'episode', 'demo'].forEach(function (key) { resolved[key] = item[key]; });
             resolved.voice = item.voice || activeVoice();
             resolved.headers = resolved.headers || item.headers;
-            resolved.segments = resolved.segments || item.segments;
             resolved.hls_manifest_timeout = resolved.hls_manifest_timeout || item.hls_manifest_timeout;
             if (!resolved.subtitles.length) resolved.subtitles = item.subtitles || [];
             if (!resolved.audioTracks.length) resolved.audioTracks = audioTracks(item);
             resolved.ffprobe = resolved.ffprobe || item.ffprobe;
             return resolved;
+        }
+        function completed(record) {
+            if (!record) return false;
+            var duration = Number(record.duration), time = Number(record.time);
+            // Lampa rounds the percentage, so 100% may still have credits left.
+            return duration > 0 && isFinite(duration) && isFinite(time) && time >= duration;
         }
         function timelineFor(item) {
             var api = Lampa.Timeline;
@@ -727,7 +732,6 @@
                 if (levels[key] && Object.keys(levels).length > 1) data.mycinema_levels = {urls: levels, reserves: reserves};
             }
             if (item.headers) data.headers = item.headers;
-            if (item.segments) data.segments = item.segments;
             if (item.hls_manifest_timeout) data.hls_manifest_timeout = item.hls_manifest_timeout;
             var tracks = audioTracks(item);
             if (tracks.length) data.translate = {tracks: tracks.map(function (track) {
@@ -741,7 +745,21 @@
                 data.season = item.season; data.episode = item.episode;
                 data.voice_name = item.voice || activeVoice();
                 var timeline = timelineFor(item);
-                if (timeline) data.timeline = timeline;
+                if (timeline) {
+                    // Replay a completed title from the beginning without clearing its stored history.
+                    if (completed(timeline)) timeline = Object.assign({}, timeline, {time: 0, percent: 0});
+                    // Some Lampa builds round both timestamps to whole seconds.
+                    // Keep the last unfinished second resumable until playback ends.
+                    var save = timeline.handler;
+                    if (save) timeline.handler = function (percent, time, duration) {
+                        if (duration > 0 && time < duration) {
+                            percent = Math.min(99, percent);
+                            if (Math.round(time) === Math.round(duration)) time = Math.max(0, Math.round(duration) - 1);
+                        }
+                        return save.call(this, percent, time, duration);
+                    };
+                    data.timeline = timeline;
+                }
             }
             return data;
         }
@@ -898,7 +916,37 @@
             }, 1000);
         }
         Lampa.PlayerPanel.listener.follow('quality', onQuality);
-        function playerClosed() { stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
+        var lateResume = null, boundVideo = null;
+        function detachEnd() {
+            if (boundVideo) boundVideo.removeEventListener('ended', markEnd, true);
+            boundVideo = null;
+        }
+        function markEnd(event) {
+            var work = Lampa.Player.playdata(), video = event.currentTarget;
+            if (!alive || !work || work.mycinema_session !== playbackID || video !== boundVideo ||
+                !video.ended || !work.timeline || work.timeline.stop_recording) return;
+            var duration = Number(video.duration);
+            if (!(duration > 0 && isFinite(duration))) return;
+            work.timeline.duration = work.timeline.time = duration;
+            work.timeline.percent = 100;
+            if (work.timeline.handler) work.timeline.handler(100, duration, duration);
+        }
+        // Native Lampa resumes only below 90%. Respect its 'start over' and 'ask' controls.
+        function resumeCredits(event) {
+            var work = lateResume;
+            if (!work || !event || !event.duration || work !== Lampa.Player.playdata()) return;
+            var record = work.timeline;
+            if (record.waiting_for_user) return;
+            lateResume = null;
+            if (!alive || work.mycinema_session !== playbackID || record.continued_bloc || record.stop_recording ||
+                Lampa.Storage.field('player_timecode') === 'again' || audioSeeking || completed(record)) return;
+            var time = Number(record.time);
+            if (time > 0 && time < event.duration && Number(event.current) < 10 && time > Number(event.current)) {
+                record.continued = true;
+                Lampa.PlayerVideo.to(time);
+            }
+        }
+        function playerClosed() { lateResume = null; detachEnd(); stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
         function configureAudio(data, embedded) {
             if (!alive || !data || data.mycinema_session !== playbackID || !data.mycinema_voiceovers) return;
             embedded = embedded || data.mycinema_native_tracks;
@@ -907,11 +955,24 @@
             if (Lampa.PlayerPanel.setTracks) Lampa.PlayerPanel.setTracks(nativeTracks ? embedded : data.mycinema_voiceovers);
         }
         function playerStart(data) {
-            if (data && data.mycinema_session === playbackID) delete data.voiceovers;
+            if (data && data.mycinema_session === playbackID) {
+                delete data.voiceovers;
+                lateResume = data.timeline && data.timeline.percent >= 90 && !completed(data.timeline) ? data : null;
+            }
             configureAudio(data);
         }
         function playerReady(data) { configureAudio(data); playerLevels(data); }
-        function playerLoaded() { playerReady(Lampa.Player.playdata()); }
+        function playerLoaded() {
+            var work = Lampa.Player.playdata();
+            if (!work || work.mycinema_session !== playbackID) return;
+            detachEnd();
+            var video = Lampa.PlayerVideo.video();
+            if (video && video.addEventListener && video.removeEventListener) {
+                boundVideo = video;
+                video.addEventListener('ended', markEnd, true);
+            }
+            playerReady(work);
+        }
         function nativeAudio(event) {
             var data = Lampa.Player.playdata();
             if (data && data.mycinema_session === playbackID) data.mycinema_native_tracks = event && event.tracks;
@@ -927,6 +988,7 @@
         Lampa.Player.listener.follow('ready', playerReady);
         Lampa.PlayerVideo.listener.follow('tracks', nativeAudio);
         Lampa.PlayerVideo.listener.follow('loadeddata', playerLoaded);
+        Lampa.PlayerVideo.listener.follow('timeupdate', resumeCredits);
         function attachVoices(data, item, context, session, inner) {
             // Keep native track detection enabled; real multi-track streams take priority.
             if (item.demo) return;
@@ -1149,7 +1211,7 @@
             }).filter(function (entry) { return entry.timeline && (Number(entry.timeline.time) > 0 || Number(entry.timeline.percent) > 0); });
             viewed.sort(function (a, b) { return (b.timeline.updated || 0) - (a.timeline.updated || 0); });
             var resume = viewed[0], next = false;
-            if (resume && resume.item.episode != null && Number(resume.timeline.percent) > 90) {
+            if (resume && resume.item.episode != null && completed(resume.timeline)) {
                 var following = items.filter(function (row) {
                     return String(row.season) === String(resume.item.season) && Number(row.episode) > Number(resume.item.episode);
                 }).sort(function (a,b) { return Number(a.episode) - Number(b.episode); })[0];
@@ -1160,7 +1222,7 @@
                 var dubbed = items.filter(function (entry) { return !entry.browse && entry.voice === savedChoice().voice; })[0];
                 if (dubbed) resume.item = dubbed;
             }
-            if (resume && resume.item.episode == null && Number(resume.timeline.percent) > 90) resume = null;
+            if (resume && resume.item.episode == null && completed(resume.timeline)) resume = null;
             historyRow.toggle(!!resume);
             resumeRow = resume && resume.item;
             historyRow.find('.mycinema-history-text').text(resume ? (next ? 'Следующая серия · ' : 'Продолжить · ') + (episodeMetadata(resume.item).name || resume.item.title || 'Видео') : '');
@@ -1381,7 +1443,7 @@
         };
         this.render = function () { return files.render(); };
         this.pause = this.stop = function () {};
-        this.destroy = function () { alive = false; cancelStandby(); listCache = []; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('close', afterClose); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
+        this.destroy = function () { alive = false; cancelStandby(); listCache = []; generation++; playbackID = 0; playerClosed(); Lampa.PlayerPanel.listener.remove('quality', onQuality); Lampa.Player.listener.remove('close', afterClose); Lampa.Player.listener.remove('destroy', playerClosed); Lampa.Player.listener.remove('start', playerStart); Lampa.Player.listener.remove('ready', playerReady); Lampa.PlayerVideo.listener.remove('tracks', nativeAudio); Lampa.PlayerVideo.listener.remove('timeupdate', resumeCredits); Lampa.PlayerVideo.listener.remove('loadeddata', playerLoaded); network.clear(); playbackNetwork.clear(); metadataNetwork.clear(); filter.destroy(); scroll.destroy(); files.destroy(); };
     }
 
     function onFull(event) {
@@ -1403,7 +1465,7 @@
             field: {name: 'Восстановление просмотра', description: 'При зависании на 20 секунд обновить ссылку и попробовать резервную, если она есть.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.1', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.2', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);

@@ -133,7 +133,7 @@ setTimeout(async () => {
         assert.equal(ready, 1); assert.equal(list[1].url, 'https://cdn.example/fresh-2.mp4');
         assert.equal(list[1].url_reserve, 'https://backup.example/fresh-2.mp4');
         assert.equal(list[1].headers.Referer, 'https://provider.example'); assert.equal(list[1].subtitles.length, 1);
-        assert.equal(list[1].segments.length, 1); assert.equal(list[1].hls_manifest_timeout, 15000); assert.equal(list[1].episode, 2);
+        assert.equal(list[1].segments, undefined); assert.equal(list[1].hls_manifest_timeout, 15000); assert.equal(list[1].episode, 2);
         assert.notEqual(list[1].timeline.hash, data.timeline.hash);
         list[2].url(() => ready++); req = next(); req.ok({rch: true, script: 'window.untrustedExecuted = true'});
         assert.equal(ready, 2); assert.equal(list[2].url, ''); assert.match(notices.at(-1), /Remote Control Hub/); assert.equal(w.untrustedExecuted, undefined);
@@ -203,10 +203,10 @@ setTimeout(async () => {
         function enterFilm(view) {view.html.find('.mycinema-row').first().trigger('hover:enter');}
         const card = {...film,title:'Клэйфейс',release_date:'2026-01-01'};
         const fx = create(card);
-        discover().ok({type:'movie', data:[{method:'play',translate:'Дубляж [8K, Rus]',maxquality:'8K',quality:{'480p':'https://cdn.example/low','4K':'https://cdn.example/4k?sign=123','1080p':'https://cdn.example/high','8K':'javascript:invalid'}}]});
+        discover().ok({type:'movie', data:[{method:'play',translate:'Дубляж [8K, Rus]',segments:{skip:[{start:0,end:90}],ad:[{start:90,end:120}]},maxquality:'8K',quality:{'480p':'https://cdn.example/low','4K':'https://cdn.example/4k?sign=123','1080p':'https://cdn.example/high','8K':'javascript:invalid'}}]});
         assert.doesNotMatch(fx.html.find('.mycinema-row').text(), /8K/);
         assert.match(fx.html.find('.mycinema-row').text(), /Дубляж \[Rus\]/);
-        enterFilm(fx); assert.equal(played.at(-1).url,'https://cdn.example/high');
+        enterFilm(fx); assert.equal(played.at(-1).segments,undefined); assert.equal(played.at(-1).url,'https://cdn.example/high');
         menu(fx.html,'.filter--sort');
         const labels = $('.selectbox').text();
         for (const name of ['Filmix','Alloha','Rutube','VeoVeo','Filmix Rezka']) assert.ok(labels.includes(name));
@@ -295,8 +295,28 @@ setTimeout(async () => {
         L.Player.listener.send('close',{data:firstWork});content.toggle();
         assert.equal(focus,first[0]);
         assert.equal(first.find('.mycinema-thumb .mycinema-progress')[0].style.width,'42%');
-        firstWork.timeline.handler(94,940,1000);
-        L.Player.listener.send('close',{data:firstWork});content.toggle();
+        for (const [percent,time] of [[90,900],[94,940],[99,990],[100,999.7]]) {
+            firstWork.timeline.handler(percent,time,1000);
+            L.Player.listener.send('close',{data:firstWork});content.toggle();
+            assert.equal(focus,first[0]);
+            assert.match(trial.html.find('.mycinema-history').text(),/Продолжить/);
+        }
+        first.trigger('hover:enter');
+        const credits=played.at(-1),oldData=L.Player.playdata,oldSeek=L.PlayerVideo.to,oldMedia=L.PlayerVideo.video;
+        const media=new w.EventTarget();
+        Object.assign(media,{duration:1000,ended:false});
+        let position;
+        L.Player.playdata=()=>credits;L.PlayerVideo.to=t=>position=t;L.PlayerVideo.video=()=>media;
+        L.Storage.set('player_timecode','continue');
+        L.Player.listener.send('start',credits);
+        L.PlayerVideo.listener.send('loadeddata',{});
+        L.PlayerVideo.listener.send('timeupdate',{duration:1000,current:0});
+        assert.equal(position,999);
+        media.ended=true;media.dispatchEvent(new w.Event('ended'));
+        assert.equal(credits.timeline.time,1000);
+        L.Player.listener.send('destroy',{});
+        L.Player.playdata=oldData;L.PlayerVideo.to=oldSeek;L.PlayerVideo.video=oldMedia;
+        L.Player.listener.send('close',{data:credits});content.toggle();
         assert.equal(focus,trial.html.find('.mycinema-row')[2]);
         assert.match(trial.html.find('.mycinema-history').text(),/Следующая серия/);
         rightFilter(trial);select('Сезон');select('2 сезон');episodeResponse(next(),2);
@@ -317,11 +337,14 @@ setTimeout(async () => {
         const endCard={...movie,id:771,source:'stress'};
         const beforeEnd=create(endCard);episodeResponse(seasons(discover()));
         enterFilm(beforeEnd);played.at(-1).timeline.handler(98,980,1000);beforeEnd.screen.destroy();
+        const stillWatching=create(endCard);episodeResponse(seasons(discover()));
+        assert.equal(pending.length,0,'98% must not advance season');
+        enterFilm(stillWatching);played.at(-1).timeline.handler(100,1000,1000);stillWatching.screen.destroy();
         const afterEnd=create(endCard);episodeResponse(seasons(discover()));
         req=next();assert.equal(new URL(req.url).searchParams.get('s'),'2');
         episodeResponse(req,2);afterEnd.screen.destroy();
         console.log('PASS: shared playback time after source change and next season');
-        console.log('PASS: history, 90% next episode focus, thumbnail and cache');
+        console.log('PASS: credits resume, rounded 100%, ended, thumbnail and cache');
         const timers={},origTimer=w.setTimeout;
         w.setTimeout=(fn,ms,...a)=>{if(ms===1200||ms===6000){timers[ms]=fn;return -ms;}return origTimer(fn,ms,...a);};
         const dual=create({...card,id:750});const slow=discover();
