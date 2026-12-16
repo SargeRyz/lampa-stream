@@ -32,6 +32,7 @@
 
     function httpURL(value) { return typeof value === 'string' && /^https?:\/\/[^\s]+$/i.test(value); }
     function escapeText(value) { return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+    var ALLOHA = 'http://88.218.62.180:9118';
     var WTCH = 'http://wtch.ch';
     // Reserved internal origin. These navigation URLs never reach the network.
     var DEVICE_ORIGIN = 'https://mycinema.invalid';
@@ -112,7 +113,17 @@
                 episodes.filter(function (episode) { return seasons.length ? Number(episode.season.order) === Number(params.s) && Number(episode.order) > 0 : Number(episode.season.order) === 0; }).sort(function (a, b) { return Number(a.order) - Number(b.order); }).forEach(function (episode) {
                     variants(episode).forEach(function (variant) { rows.push(row(episode, variant, seasons.length > 0)); });
                 });
-                done({type: seasons.length ? 'episode' : 'movie', data: rows});
+                var voice = [];
+                if (seasons.length) {
+                    var names = [];
+                    rows.forEach(function (entry) { if (names.indexOf(entry.translate) < 0) names.push(entry.translate); });
+                    var selected = names.indexOf(params.voice) >= 0 ? params.voice : names[0];
+                    voice = names.map(function (name) {
+                        return {name: name, active: name === selected, url: link({item: params.item, s: params.s, voice: name})};
+                    });
+                    rows = rows.filter(function (entry) { return entry.translate === selected; });
+                }
+                done({type: seasons.length ? 'episode' : 'movie', voice: voice, data: rows});
             }, failed); return;
         }
         var keys = [], attempts = 0, maxResults = 100;
@@ -145,7 +156,8 @@
     }
     function onlineURL(value, params, connection) {
         var url = new URL(String(value).replace(/\{localhost\}/g, connection.base), connection.base + '/');
-        if (url.origin !== connection.base || url.username || url.password ||
+        if ((connection.kind === 'alloha' && !/^\/(?:lite\/alloha(?:\/video)?|externalids)\/?$/.test(url.pathname)) ||
+            url.origin !== connection.base || url.username || url.password ||
             (connection.kind === 'filmix' && !/^\/lite\/fxapi(?:\/video)?\/?$/.test(url.pathname))) {
             throw new Error('Недопустимый адрес запроса источника.');
         }
@@ -311,14 +323,12 @@
         });
     }
     function qualityKey(keys, preferred) {
-        if (keys.indexOf(preferred) >= 0) return preferred;
-        var limit = resolution(preferred);
-        if (limit) {
-            var lower = keys.filter(function (key) { return resolution(key) && resolution(key) <= limit; });
-            if (lower.length) return lower[0];
-            return keys[keys.length - 1];
-        }
-        return keys[0];
+        var target = resolution(preferred) || 720;
+        var hd = keys.filter(function (name) { return resolution(name) >= target; });
+        return hd.length ? hd[hd.length - 1] : keys[0];
+    }
+    function lowStream(value) {
+        return typeof value === 'string' && /(?:^|[_.\/-])(?:144|240|360|432|480|540|576)p?(?:[_.\/-]|$)/i.test(value.split(/[?#]/)[0].split('/').pop());
     }
     function audioTracks(raw) {
         var translate = raw.translate && typeof raw.translate === 'object' ? raw.translate : {};
@@ -335,23 +345,27 @@
     function streamLabel(label) {
         // WTCH can advertise the source master (4K) even for a 720p stream.
         return typeof label === 'string' ? label.replace(/\[\s*(?:[248]K|\d{3,4}p)\s*,\s*/ig, '[')
-            .replace(/\s*\[\s*(?:[248]K|\d{3,4}p)\s*\]/ig, '') : label;
+            .replace(/\s*\[\s*(?:[248]K|\d{3,4}p)(?:\s+(?:SDR|HDR))?\s*\]/ig, '') : label;
     }
     function onlineItem(raw, type, base) {
         var method = raw.method || (type === 'season' || type === 'similar' ? 'link' : 'play');
         var quality = {}, qualityReserve = {};
         Object.keys(raw.quality || {}).forEach(function (key) {
-            var value = directURL(raw.quality[key], base); if (value) quality[key] = value;
-            var reserve = reserveURL(raw.quality[key], base); if (reserve) qualityReserve[key] = reserve;
+            if (resolution(key) && resolution(key) < 720) return;
+            var value = directURL(raw.quality[key], base); if (value && !lowStream(value)) quality[key] = value;
+            var reserve = reserveURL(raw.quality[key], base); if (reserve && !lowStream(reserve)) qualityReserve[key] = reserve;
         });
         var filmix = base && base.indexOf(WTCH + '/') === 0;
         var translate = filmix ? streamLabel(raw.translate) : raw.translate;
-        var maxLabel = filmix ? '' : raw.maxquality;
+        var maxLabel = filmix || type === 'episode' ? '' : raw.maxquality;
+        var fallbackURL = directURL(raw.url, base);
+        if (method === 'play' && (lowStream(fallbackURL) || (resolution(raw.maxquality) && resolution(raw.maxquality) < 720) ||
+            (Object.keys(raw.quality || {}).length && !Object.keys(quality).length))) fallbackURL = '';
         return {id: String(raw.id || raw.url || raw.title || raw.name || ''), method: method, kind: type,
             title: type === 'episode' ? raw.name || raw.title || translate || 'Серия ' + raw.e : translate || raw.name || raw.title || 'Видео',
             voice: (filmix ? streamLabel(raw.voice_name) : raw.voice_name) || (typeof translate === 'string' ? translate : ''),
             info: [raw.year, raw.details, maxLabel].filter(Boolean).join(' • '),
-            url: directURL(raw.url, base), url_reserve: directURL(raw.url_reserve, base) || reserveURL(raw.url, base), quality: quality, qualityReserve: qualityReserve,
+            url: fallbackURL, url_reserve: directURL(raw.url_reserve, base) || reserveURL(raw.url, base), quality: quality, qualityReserve: qualityReserve,
             subtitles: (Array.isArray(raw.subtitles) ? raw.subtitles : []).map(function (sub) {
                 return {label: sub.label || sub.name || '', url: directURL(sub.url, base)};
             }), headers: raw.headers, season: raw.s, episode: raw.e, poster: directURL(raw.img || raw.thumbnail, base),
@@ -385,8 +399,8 @@
         var currentOnlineURL = '', currentOnlineType = '', onlineStack = [], voices = [], resolving = false;
         var seasonChoices = [], selectedSeason = '', queryOverride = object.clarification ? object.search || '' : '';
         var metadata = {}, metadataPending = {}, globalSearch = false, historyRow = null, autoSeasonOpened = false;
-        var voiceRestoreAttempts = 0;
-        var compactUI = Lampa.Storage.value('mycinema_compact_ui', 'true') !== 'false', viewButton, seasonButton, voiceButton;
+        var voiceRestoreAttempts = 0, externalIDsTried = {}, stallTimer = null, monitored = null;
+        var compactUI = Lampa.Storage.value('mycinema_compact_ui', 'true') !== 'false', viewButton;
 
         function choiceKey() { return sourceID + '|' + movieKey(movie); }
         function choices() { return Lampa.Storage.cache('mycinema_choices', 300, {}); }
@@ -494,11 +508,11 @@
             var started = Date.now();
             transport.timeout(requestTimeout);
             transport.native(url, function (data) {
-                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('WTCH вернул страницу вместо списка видео.'); return; } }
+                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (error) { failed('Источник вернул страницу вместо списка видео.'); return; } }
                 if (!data || typeof data !== 'object') { failed('Пустой ответ источника.'); return; }
-                if (data.rch) { failed('WTCH требует Remote Control Hub. Выберите другой источник.'); return; }
-                if (data.accsdb) { failed('WTCH требует авторизацию. Выберите другой источник.'); return; }
-                if (data.error) { failed('WTCH вернул ошибку.'); return; }
+                if (data.rch) { failed('Источник требует Remote Control Hub. Выберите другой источник.'); return; }
+                if (data.accsdb) { failed('Источник требует авторизацию. Выберите другой источник.'); return; }
+                if (data.error) { failed('Источник вернул ошибку.'); return; }
                 done(data, url);
             }, function (error, exception) {
                 var host = new URL(url).host;
@@ -545,6 +559,10 @@
                 if (Array.isArray(data.voice)) voices = data.voice.filter(function (voice) { return voice && voice.url; });
                 else if (data.type !== 'episode' && data.type !== 'movie') voices = [];
                 items = data.data.filter(function (raw) { return raw && typeof raw === 'object'; }).map(function (raw) { return onlineItem(raw, data.type, resolvedURL); });
+                if (data.type === 'movie' || data.type === 'episode') {
+                    items = items.filter(function (item) { return item.url || qualityKeys(item).length; });
+                    if (!items.length && fallback()) return;
+                }
                 if (data.type === 'season') {
                     seasonChoices = items.map(function (item) { return {title: item.title, season: seasonNumber(item), online_url: item.url}; });
                     if (mediaType(movie) === 'tv' && seasonChoices.length && !autoSeasonOpened) {
@@ -571,7 +589,7 @@
                 if (item.kind === 'similar') { seasonChoices = []; selectedSeason = String(savedChoice().season || ''); autoSeasonOpened = false; voiceRestoreAttempts = 0; }
                 loadOnline(item.url, true); return;
             }
-            if (item.method !== 'call') { chooseQuality(item); return; }
+            if (item.method !== 'call') { play(item, null, '720p'); return; }
             if (resolving) return;
             resolving = true;
             var ticket = generation;
@@ -580,25 +598,9 @@
                 if (!alive || ticket !== generation) return;
                 resolving = false;
                 var resolved = resolvedItem(data, url, item);
-                if (!resolved.url && !Object.keys(resolved.quality).length) { Lampa.Noty.show('Источник не вернул ссылку на поток.'); return; }
-                chooseQuality(resolved);
+                if (!resolved.url && !Object.keys(resolved.quality).length) { Lampa.Noty.show('Нет доступного потока от 720p.'); return; }
+                play(resolved, null, '720p');
             }, function (error) { if (alive && ticket === generation) { resolving = false; Lampa.Noty.show(error); } }, false);
-        }
-        function chooseQuality(item) {
-            if (sourceID === 'public-fxapi') { play(item, null, ''); return; }
-            var keys = qualityKeys(item), mode = Lampa.Storage.field('mycinema_quality') || 'remember';
-            var saved = mode === 'remember' && savedChoice().quality;
-            if (mode === 'best') { play(item, null, ''); return; }
-            if (saved && keys.indexOf(saved) >= 0) { play(item, null, saved); return; }
-            if (keys.length < 2) { play(item, null, saved || ''); return; }
-            var ticket = generation;
-            Lampa.Select.show({title: 'Качество', items: keys.map(function (key) { return {title: escapeText(key), quality_key: key}; }),
-                onBack: refocus, onSelect: function (choice) {
-                    Lampa.Select.close();
-                    if (!alive || ticket !== generation) return;
-                    if (mode === 'remember') { saveChoice({quality: choice.quality_key}); updateFilters(); }
-                    play(item, null, choice.quality_key);
-                }});
         }
         function resolvedItem(data, url, item) {
             var resolved = onlineItem(data, item.kind || 'movie', url);
@@ -629,12 +631,12 @@
             if (!reserve && url === item.url) reserve = item.url_reserve;
             var data = {url: url, title: item.demo ? item.title : (movie.title || movie.name) + ' • ' + episodeTitle(item),
                 subtitles: (Array.isArray(item.subtitles) ? item.subtitles : []).filter(function (sub) { return sub && httpURL(sub.url); })};
-            if (httpURL(reserve)) data.url_reserve = reserve;
+            if (httpURL(reserve) && !lowStream(reserve)) data.url_reserve = reserve;
             // Keep the requested start URL: Lampa overrides data.quality with its global default.
-            if (sourceID === 'public-fxapi') {
+            if (keys.length > 1) {
                 var levels = {}, reserves = {};
                 keys.forEach(function (name) {
-                    if (!/^\d{3,4}p?$/i.test(name)) return;
+                    if (resolution(name) < 720 || !/^[0-9a-z×х ._-]+$/i.test(name)) return;
                     levels[name] = directURL(quality[name]);
                     var backup = (item.qualityReserve || {})[name] || reserveURL(quality[name]);
                     if (httpURL(backup)) reserves[name] = backup;
@@ -680,19 +682,48 @@
                 else resolved(row, url);
             }, failed, true, context.connection, playbackNetwork);
         }
+        function stopMonitor() {
+            if (stallTimer !== null) clearInterval(stallTimer);
+            stallTimer = null; monitored = null;
+        }
         function onQuality(event) {
             var work = Lampa.Player.playdata(), levels = work && work.mycinema_levels;
             if (!levels || work.mycinema_session !== playbackID || !event || levels.urls[event.name] !== event.url) return;
             delete work.url_reserve;
             if (levels.reserves[event.name]) work.url_reserve = levels.reserves[event.name];
         }
-        function filmixLevels(work) {
-            if (alive && work && work.mycinema_session === playbackID && work.mycinema_levels && typeof Lampa.PlayerPanel.quality === 'function') {
-                Lampa.PlayerPanel.quality(work.mycinema_levels.urls, work.url);
-            }
+        function playerLevels(work) {
+            if (!alive || !work || work.mycinema_session !== playbackID || !work.mycinema_levels) return;
+            var panel = Lampa.PlayerPanel, urls = work.mycinema_levels.urls;
+            if (typeof panel.quality !== 'function') return;
+            panel.quality(urls, work.url);
+            if (sourceID !== 'cinema-alloha' || monitored === work) return;
+            stopMonitor();
+            monitored = work;
+            var target = urls['1080p'] || urls['1080'];
+            if (!target || Lampa.Storage.field('mycinema_alloha_recovery') !== 'yes') return;
+            var lastTime = -1, stalled = 0, lastURL = '', lastTick = Date.now();
+            stallTimer = setInterval(function () {
+                if (!alive || playbackID !== work.mycinema_session || Lampa.Player.playdata() !== work) { stopMonitor(); return; }
+                var video = Lampa.PlayerVideo.video(), now = Date.now(), gap = now - lastTick;
+                lastTick = now;
+                var high = Object.keys(urls).some(function (key) { return resolution(key) > 1080 && urls[key] === work.url; });
+                var pos = Number(video && video.currentTime);
+                if (!high || !video || video.paused || video.ended || video.seeking || video.rewind || audioSeeking ||
+                    document.hidden || !(pos > 0) || !(video.readyState < 3) || lastURL !== work.url ||
+                    pos !== lastTime || gap > 3500 || gap < 0) stalled = 0;
+                else stalled += gap;
+                lastURL = work.url; lastTime = pos;
+                if (stalled < 20000) return;
+                clearInterval(stallTimer); stallTimer = null;
+                if (work.timeline) work.timeline.time = pos;
+                Lampa.Noty.show('Alloha: долгая загрузка. Переключаем на 1080p.');
+                panel.listener.send('quality', {name: urls['1080p'] ? '1080p' : '1080', url: target});
+                panel.quality(urls, target);
+            }, 1000);
         }
         Lampa.PlayerPanel.listener.follow('quality', onQuality);
-        function playerClosed() { audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
+        function playerClosed() { stopMonitor(); audioRequest++; audioNetwork.clear(); cancelAudioSeek(); }
         function configureAudio(data, embedded) {
             if (!alive || !data || data.mycinema_session !== playbackID || !data.mycinema_voiceovers) return;
             embedded = embedded || data.mycinema_native_tracks;
@@ -704,7 +735,7 @@
             if (data && data.mycinema_session === playbackID) delete data.voiceovers;
             configureAudio(data);
         }
-        function playerReady(data) { configureAudio(data); filmixLevels(data); }
+        function playerReady(data) { configureAudio(data); playerLevels(data); }
         function playerLoaded() { playerReady(Lampa.Player.playdata()); }
         function nativeAudio(event) {
             var data = Lampa.Player.playdata();
@@ -788,7 +819,7 @@
             var player = Lampa.Storage.field('player'), inner = !player || player === 'inner' || player === 'lampa';
             var context = change ? change.context : {connection: currentBackend, listURL: currentOnlineURL, rows: items.slice(), voices: voices.slice(), voice: activeVoice(), preferred: preferred};
             var data = playbackData(item, context.preferred);
-            if (!httpURL(data.url)) { Lampa.Noty.show('Источник не вернул прямую ссылку на видео.'); return; }
+            if (!httpURL(data.url)) { Lampa.Noty.show('Нет доступного видео от 720p.'); return; }
             var session = ++playbackSequence;
             playbackID = session;
             episodeResolving = false;
@@ -905,20 +936,21 @@
         }
         function decorateRow(row, item) {
             var episode = episodeMetadata(item), voice = item.voice || activeVoice();
-            var title = episodeTitle(item);
+            var title = item.episode == null ? episodeTitle(item) : streamLabel(episodeTitle(item));
             var rating = Number(item.rating || episode.vote_average), date = item.date || episode.air_date;
             var labels = [];
             if (rating > 0 && rating <= 10) labels.push('★ ' + rating.toFixed(1));
             if (date) labels.push(dateText(date));
-            if (voice && voice !== title) labels.push(voice);
-            if (item.info) labels.push(item.info);
+            if (voice && voice !== title) labels.push(streamLabel(voice));
+            if (item.info && item.episode == null) labels.push(item.info);
             if (item.episode != null && !labels.length) labels.push('Сезон ' + item.season + ' • Серия ' + item.episode);
             row.find('.mycinema-title').text(title).attr('title', title);
             row.find('.mycinema-info').text(labels.join(' • '));
             row.find('.mycinema-duration').text(durationText(item.duration || (episode.runtime ? episode.runtime * 60 : 0)));
             var quality = qualityKeys(item).join(' / ') || item.qualityLabel || '';
             if (!quality && currentBackend && currentBackend.kind === 'rutube' && !item.browse) quality = 'Авто';
-            row.find('.mycinema-quality').text(quality).attr('title', quality);
+            if (item.episode != null || currentOnlineType === 'episode') row.find('.mycinema-quality').remove();
+            else row.find('.mycinema-quality').text(quality).attr('title', quality);
             decorateArtwork(row, item);
             if (!item.demo && !item.browse && Lampa.Timeline && typeof Lampa.Timeline.render === 'function') {
                 var timeline = timelineFor(item);
@@ -952,34 +984,13 @@
             files.render().toggleClass('mycinema-compact', !!compactUI);
             if (viewButton) viewButton.text('Вид').attr('title', compactUI ? 'Компактный вид. Нажмите для обычного.' : 'Обычный вид. Нажмите для компактного.');
         }
-        function updateQuickChoices(options) {
-            [[seasonButton, 'season', 'Сезон', 'Все сезоны'], [voiceButton, 'voice', 'Озвучка', 'Выбрать']].forEach(function (entry) {
-                var button = entry[0];
-                if (!button) return;
-                var option = options.filter(function (item) { return item.kind === entry[1]; })[0];
-                button.toggleClass('hide', !option);
-                if (!option) return;
-                var value = entry[1] === 'voice' ? activeVoice() || entry[3] : selectedSeason || season || entry[3];
-                button.find('.mycinema-choice-value').text(value).attr('title', value);
-                button.off('hover:enter').on('hover:enter', function () {
-                    var controller = Lampa.Controller.enabled().name;
-                    Lampa.Select.show({title: entry[2], items: option.items,
-                        onBack: function () { Lampa.Controller.toggle(controller); },
-                        onSelect: function (choice) { Lampa.Select.close(); filter.onSelect('filter', option, choice); }});
-                });
-            });
-            scroll.minus(files.render().find('.explorer__files-head'));
-        }
         function updateFilters() {
             var seasons = [];
             items.forEach(function (item) { if (item.season != null && seasons.indexOf(String(item.season)) < 0) seasons.push(String(item.season)); });
             seasons.sort(function (a, b) { return Number(a) - Number(b); });
             var options = [{title: 'Сбросить фильтр', reset: true, noselect: true}];
-            if (sourceID !== 'public-fxapi' && savedChoice().quality && Lampa.Storage.field('mycinema_quality') === 'remember') {
-                options.push({title: 'Сбросить качество', resetQuality: true, noselect: true});
-            }
-            if (voices.length) options.push({title: 'Перевод', subtitle: escapeText(activeVoice()), noselect: true, kind: 'voice', items: voices.map(function (voice) {
-                return {title: escapeText(voice.name || 'Перевод'), online_url: voice.url, selected: !!voice.active};
+            if (voices.length) options.push({title: 'Перевод', subtitle: escapeText(streamLabel(activeVoice())), noselect: true, kind: 'voice', items: voices.map(function (voice) {
+                return {title: escapeText(streamLabel(voice.name) || 'Перевод'), online_url: voice.url, selected: !!voice.active};
             })});
             var seasonOptions = seasonChoices.length ? seasonChoices.map(function (choice) {
                 return {title: escapeText(choice.title), season: choice.season, online_url: choice.online_url, selected: choice.season === selectedSeason};
@@ -988,8 +999,22 @@
             })) : []);
             if (seasonOptions.length) options.push({title: 'Сезон', subtitle: escapeText(selectedSeason || season || 'Все сезоны'), noselect: true, kind: 'season', items: seasonOptions});
             filter.set('filter', options.length > 1 ? options : []);
-            updateQuickChoices(options);
-            filter.chosen('filter', [selectedSeason || season ? 'Сезон: ' + escapeText(selectedSeason || season) : '', escapeText(activeVoice())].filter(Boolean));
+            // Keep both controls in the same navigation collection as the episodes.
+            if (currentOnlineType === 'episode') options.slice().reverse().forEach(function (option) {
+                if (option.kind !== 'season' && option.kind !== 'voice') return;
+                var label = option.kind === 'season' ? 'Сезон' : 'Перевод';
+                var value = option.kind === 'season' ? selectedSeason || season || 'Все сезоны' : streamLabel(activeVoice());
+                var button = $('<div class="simple-button selector mycinema-inline"></div>')
+                    .addClass('mycinema-inline-' + option.kind).text(label + ' · ' + (value || 'Выбрать'));
+                button.on('hover:focus', function () { last = button[0]; scroll.update(button, true); });
+                button.on('hover:enter', function () {
+                    Lampa.Select.show({title: label, items: option.items, onBack: refocus,
+                        onSelect: function (entry) { filter.onSelect('filter', option, entry); }});
+                });
+                scroll.append(button);
+                if (!last) last = button[0];
+            });
+            filter.chosen('filter', [selectedSeason || season ? 'Сезон: ' + escapeText(selectedSeason || season) : '', escapeText(streamLabel(activeVoice()))].filter(Boolean));
         }
         function draw(quiet) {
             scroll.clear(); scroll.reset(); last = null;
@@ -1027,17 +1052,37 @@
             var selected = sources.filter(function (s) { return s.id === sourceID; })[0];
             currentBackend = selected && selected.connection;
             updateSourceMenu(); filter.set('filter', []); filter.chosen('filter', []);
-            updateQuickChoices([]);
+            var needsIDs = currentBackend.kind === 'alloha' &&
+                ['tmdb', 'cub'].indexOf(namespace(movie)) >= 0 && /^\d+$/.test(String(movie.id)) && (!movie.kinopoisk_id || !movie.imdb_id);
+            if (needsIDs && !externalIDsTried[currentBackend.base]) {
+                externalIDsTried[currentBackend.base] = true;
+                var lookupTicket = ++generation;
+                network.clear(); message('Уточняем карточку фильма…');
+                function continueLoad() {
+                    if (!alive || lookupTicket !== generation) return;
+                    selected.url = onlineURL(selected.url, onlineParams(movie), currentBackend);
+                    loadOnline(searchURL(selected.url, currentBackend), false);
+                }
+                readOnline(onlineURL(currentBackend.base + '/externalids', onlineParams(movie), currentBackend), function (ids) {
+                    if (!alive || lookupTicket !== generation) return;
+                    if (!movie.kinopoisk_id && /^\d+$/.test(String(ids.kinopoisk_id || ''))) movie.kinopoisk_id = String(ids.kinopoisk_id);
+                    if (!movie.imdb_id && /^tt\d+$/.test(String(ids.imdb_id || ''))) movie.imdb_id = String(ids.imdb_id);
+                    continueLoad();
+                }, continueLoad, false, currentBackend, network);
+                return;
+            }
+            selected.url = onlineURL(selected.url, onlineParams(movie), currentBackend);
             loadOnline(searchURL(selected.url, currentBackend), false);
         }
         function discover() {
             // Fixed routes: never load a public list of unrelated providers.
             sources = [];
             function add(id, name, kind, path) {
-                var connection = {kind: kind, base: kind === 'filmix' ? WTCH : DEVICE_ORIGIN};
+                var connection = {kind: kind, base: kind === 'filmix' ? WTCH : kind === 'alloha' ? ALLOHA : DEVICE_ORIGIN};
                 sources.push({id: id, name: name, connection: connection, url: onlineURL(path, onlineParams(movie), connection)});
             }
             add('public-fxapi', 'Filmix • WTCH', 'filmix', '/lite/fxapi');
+            add('cinema-alloha', 'Alloha', 'alloha', '/lite/alloha');
             if (mediaType(movie) !== 'tv') add('device-rutube', 'Rutube', 'rutube', '/rutube');
             add('device-veoveo', 'VeoVeo', 'veoveo', '/veoveo');
             var saved = Lampa.Storage.get(sourceStorageKey, '');
@@ -1072,9 +1117,9 @@
                     sourceID = choice.source;
                     Lampa.Storage.set(sourceStorageKey, sourceID); load();
                 }
-                else if (choice.resetQuality) { Lampa.Select.close(); saveChoice({quality: ''}); updateFilters(); refocus(); }
                 else if (choice.reset) { Lampa.Select.close(); forgetChoice(); load(); }
                 else if (subchoice) {
+                    Lampa.Select.close();
                     choice.items.forEach(function (entry) { entry.selected = entry === subchoice; });
                     choice.subtitle = subchoice.title;
                     if (choice.kind === 'voice') {
@@ -1090,12 +1135,6 @@
                 }
             };
             if (filter.addButtonBack) filter.addButtonBack();
-            function choiceButton(label) {
-                return $('<div class="simple-button selector mycinema-quick-choice hide"><span class="mycinema-choice-caption"></span><span class="mycinema-choice-value"></span></div>').find('.mycinema-choice-caption').text(label).end();
-            }
-            seasonButton = choiceButton('Сезон').addClass('mycinema-season-choice'); voiceButton = choiceButton('Озвучка');
-            var filterButton = filter.render().find('.filter--filter');
-            seasonButton.insertBefore(filterButton); voiceButton.insertBefore(filterButton);
             viewButton = $('<div class="simple-button selector mycinema-view-toggle"></div>').on('hover:enter', function () {
                 compactUI = !compactUI; Lampa.Storage.set('mycinema_compact_ui', compactUI); applyView();
                 scroll.minus(files.render().find('.explorer__files-head'));
@@ -1107,7 +1146,7 @@
             if (!isActive()) return;
             updateMetadata(); updateHistory();
             Lampa.Controller.add('content', {
-                toggle: function () { Lampa.Controller.collectionSet(scroll.render(), files.render()); Lampa.Controller.collectionFocus(last || false, files.render()); },
+                toggle: function () { Lampa.Controller.collectionSet(files.render()); Lampa.Controller.collectionFocus(last || false, files.render()); },
                 up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else Lampa.Controller.toggle('head'); },
                 down: function () { Navigator.move('down'); },
                 right: function () { if (Navigator.canmove('right')) Navigator.move('right'); else filter.show('Источник', 'sort'); },
@@ -1137,9 +1176,9 @@
         initialized = true;
         Lampa.Component.add(ID, Screen);
         Lampa.SettingsApi.addComponent({component: ID, name: NAME, icon: ICON});
-        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_quality', type: 'select', values: {remember: 'Запоминать выбор', ask: 'Спрашивать каждый раз', best: 'Максимальное'}, default: 'remember'},
-            field: {name: 'Качество Rutube', description: 'Filmix всегда запускает максимальное доступное качество. В VeoVeo качеством управляет плеер.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.25', component: ID,
+        Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
+            field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.8.27', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
@@ -1159,12 +1198,6 @@
             '.mycinema-history.focus{border-color:#fff}.mycinema-history-icon{width:1.4em;height:1.4em;flex-shrink:0}.mycinema-history-icon svg{width:100%;height:100%}' +
             '.mycinema-history-text{flex:1}.mycinema-history-time{opacity:.7}.mycinema-history--empty{opacity:.75}' +
             '@media(max-width:580px){.mycinema-thumb{width:8em;height:5em}.mycinema-number{font-size:2.2em}.mycinema-title{font-size:1.15em;margin-bottom:.4em}.mycinema-body{padding:0 .7em}.mycinema-meta{min-width:3em;max-width:5em}.mycinema-quality{margin-top:.6em}}' +
-            ".mycinema-quick-choice{display:flex;flex-direction:column;justify-content:center;min-width:6em;max-width:17em;gap:.25em;text-align:left}" +
-            ".mycinema-choice-caption{font-size:.65em;opacity:.6;line-height:1.2}" +
-            ".mycinema-choice-value{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.25}" +
-            ".mycinema-quick-choice.focus .mycinema-choice-value{white-space:normal;overflow-wrap:break-word}" +
-            ".mycinema-screen:not(.mycinema-compact) .mycinema-quick-choice{display:none}" +
-            ".mycinema-compact .filter--filter{display:none}" +
             ".mycinema-compact .mycinema-row{min-height:4.9em;margin:.35em 0 .65em;padding:.4em .5em;border-radius:.45em;background:rgba(255,255,255,.035)}" +
             ".mycinema-compact .mycinema-row.focus{background:rgba(255,255,255,.12);border-color:#fff}" +
             ".mycinema-compact .mycinema-thumb{width:7.2em;height:4.4em;border-radius:.3em}" +
@@ -1178,7 +1211,7 @@
             ".mycinema-compact .mycinema-duration{font-size:.9em;opacity:.75}" +
             ".mycinema-compact .mycinema-quality{font-size:.75em;opacity:1;margin-top:.4em;line-height:1.4;color:#c9d7eb}" +
             ".mycinema-compact .mycinema-progress{margin-top:.4em}" +
-            "@media(max-width:580px){.mycinema-compact .mycinema-thumb{width:5em;height:3.4em}.mycinema-compact .mycinema-row{min-height:4em}.mycinema-compact .mycinema-title{font-size:1.05em}.mycinema-compact .mycinema-meta{max-width:6em}.mycinema-quick-choice{max-width:11em}}" +
+            ".mycinema-screen .mycinema-inline{display:flex;white-space:normal;margin-bottom:.5em;overflow-wrap:anywhere}" +
             ".mycinema-screen .mycinema-toolbar{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__content,.mycinema-toolbar .scroll__body{width:100%;min-width:0}" +
             ".mycinema-toolbar .scroll__body{transform:none!important}" +
@@ -1188,8 +1221,6 @@
             ".mycinema-compact .torrent-filter>.filter--sort{flex-direction:column;align-items:flex-start;justify-content:center}" +
             ".mycinema-compact .filter--sort>span{font-size:.65em;opacity:.6;margin:0}" +
             ".mycinema-compact .filter--sort>div{margin:0;padding:0;background:transparent;font-size:1em;max-width:100%}" +
-            ".mycinema-screen .torrent-filter>.mycinema-quick-choice{align-items:flex-start;flex:1 1 9em;max-width:16em}" +
-            ".mycinema-screen .torrent-filter>.mycinema-season-choice{flex:0 1 5em;max-width:6em}" +
             ".mycinema-screen .torrent-filter>.filter--search{flex:0 0 2.8em;justify-content:center;padding:.4em}" +
             ".mycinema-screen .torrent-filter>.mycinema-view-toggle{flex:0 0 auto;white-space:nowrap}" +
             ".mycinema-screen .torrent-filter>.filter--filter{flex:1 1 8em}" +

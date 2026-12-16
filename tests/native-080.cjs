@@ -33,7 +33,7 @@ setTimeout(() => {
         let settingsBody;
         L.Settings.listener.follow('open', event => { if (event.name === 'mycinema') settingsBody = event.body; });
         assert.doesNotThrow(() => L.Settings.create('mycinema'), 'plugin settings must open with empty input values');
-        assert.ok(settingsBody.find('[data-name="mycinema_quality"]').length);
+        assert.equal(settingsBody.find('[data-name="mycinema_quality"]').length,0);
         assert.equal(settingsBody.find('[data-name="mycinema_mode"], [data-name="mycinema_server"]').length,0);
         console.log('PASS: slim settings');
         L.Player.play = data => played.push(data);
@@ -111,7 +111,7 @@ setTimeout(() => {
         assert.equal(new URL(req.url).searchParams.get('s'), '1'); assert.equal(new URL(req.url).searchParams.get('rjson'), 'true');
         const callRows = episodes(1, 'refreshed'); callRows[2] = {name: '2 серия', s: 1, e: 2, method: 'call', url: '/lite/fxapi/video?s=1&e=2'};
         episodeResponse(req, 1, 'A', callRows); req = next(); assert.match(req.url, /\/video\?/);
-        req.ok({url: 'https://cdn.example/fresh-2.mp4', quality: {'480p': 'https://cdn.example/fresh-2.mp4 or https://backup.example/fresh-2.mp4'}, headers: {Referer: 'https://provider.example'}, subtitles: [{label: 'RU', url: 'https://cdn.example/ru.vtt'}], segments: [{start: 0, end: 10}], hls_manifest_timeout: 15000});
+        req.ok({url: 'https://cdn.example/fresh-2.mp4', quality: {'720p': 'https://cdn.example/fresh-2.mp4 or https://backup.example/fresh-2.mp4'}, headers: {Referer: 'https://provider.example'}, subtitles: [{label: 'RU', url: 'https://cdn.example/ru.vtt'}], segments: [{start: 0, end: 10}], hls_manifest_timeout: 15000});
         assert.equal(ready, 1); assert.equal(list[1].url, 'https://cdn.example/fresh-2.mp4');
         assert.equal(list[1].url_reserve, 'https://backup.example/fresh-2.mp4');
         assert.equal(list[1].headers.Referer, 'https://provider.example'); assert.equal(list[1].subtitles.length, 1);
@@ -120,6 +120,11 @@ setTimeout(() => {
         list[2].url(() => ready++); req = next(); req.ok({rch: true, script: 'window.untrustedExecuted = true'});
         assert.equal(ready, 2); assert.equal(list[2].url, ''); assert.match(notices.at(-1), /Remote Control Hub/); assert.equal(w.untrustedExecuted, undefined);
         console.log('PASS: Direct WTCH lookup, credential isolation, hidden sources, actual episode titles, sorted lazy playlist, fresh list/call resolution, reserves, metadata payload and RCH rejection');
+        for (let i=0;i<2;i++) {
+            assert.notEqual(tv.html.find('.filter--filter').css('display'),'none');
+            assert.equal(tv.html.find('.mycinema-inline.selector').length,2);
+            menu(tv.html,'.mycinema-view-toggle');
+        }
         menu(tv.html, '.filter--filter'); select('Перевод'); select('Студия B'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B'); episodeResponse(req, 1, 'B');
         menu(tv.html, '.filter--filter'); select('Сезон'); select('2 сезон'); req = next(); assert.equal(new URL(req.url).searchParams.get('s'), '2');
         episodeResponse(req, 2, 'A'); req = next(); assert.equal(new URL(req.url).searchParams.get('t'), 'B', 'voice preference restores after changing seasons');
@@ -146,22 +151,22 @@ setTimeout(() => {
         assert.equal(played.at(-1).url, 'https://cdn.example/wtch-1-720.mp4'); list = playlists.at(-1); let wtchReady = 0;
         list[1].url(() => wtchReady++); req = next(); const upgraded = wtchRows('wtch-fresh');
         upgraded[1].quality['1080p'] = 'https://cdn.example/wtch-fresh-2-1080.mp4'; req.ok({type: 'episode', data: upgraded});
-        assert.equal(wtchReady, 1); assert.equal(list[1].url, 'https://cdn.example/wtch-fresh-2-1080.mp4'); wtch.screen.destroy(); assert.equal(pending.length, 0);
-        console.log('PASS: Direct WTCH lookup, anonymous fxapi contract, automatic 720p and highest quality on fresh next-episode links');
+        assert.equal(wtchReady, 1); assert.equal(list[1].url, 'https://cdn.example/wtch-fresh-2-720.mp4'); wtch.screen.destroy(); assert.equal(pending.length, 0);
+        console.log('PASS: Direct WTCH lookup, anonymous fxapi contract, automatic 720p including fresh next-episode links');
         function enterFilm(view) {view.html.find('.mycinema-row').first().trigger('hover:enter');}
         const card = {...film,title:'Клэйфейс',release_date:'2026-01-01'};
         const fx = create(card);
         discover().ok({type:'movie', data:[{method:'play',translate:'Дубляж [8K, Rus]',maxquality:'8K',quality:{'480p':'https://cdn.example/low','4K':'https://cdn.example/4k?sign=123','1080p':'https://cdn.example/high','8K':'javascript:invalid'}}]});
         assert.doesNotMatch(fx.html.find('.mycinema-row').text(), /8K/);
         assert.match(fx.html.find('.mycinema-row').text(), /Дубляж \[Rus\]/);
-        enterFilm(fx); assert.equal(played.at(-1).url,'https://cdn.example/4k?sign=123');
+        enterFilm(fx); assert.equal(played.at(-1).url,'https://cdn.example/high');
         menu(fx.html,'.filter--sort');
         const labels = $('.selectbox').text();
-        for (const name of ['Filmix • WTCH','Rutube','VeoVeo']) assert.ok(labels.includes(name));
-        assert.doesNotMatch(labels,/Cinema|Alloha|HDVB|Vibix|Lampac/);
+        for (const name of ['Filmix • WTCH','Alloha','Rutube','VeoVeo']) assert.ok(labels.includes(name));
+        assert.doesNotMatch(labels,/480p|напрямую|Cinema|HDVB|Vibix|Lampac/);
         select('Rutube'); req=next(); assert.equal(new URL(req.url).hostname,'rutube.ru');
         req.ok({results:[]}); assert.equal(pending.length,0);fx.screen.destroy();
-        console.log('PASS: highest valid Filmix stream, three providers, manual pin');
+        console.log('PASS: nearest HD Filmix stream, four providers, manual pin');
         L.Storage.set('mycinema_quality','best');
         const ru = create(card);
         next().ok({results:[{id:'a'.repeat(32),title:'Клэйфейс (2026)',duration:6535,category:{id:4}}]});
@@ -171,7 +176,7 @@ setTimeout(() => {
             const m=next(); assert.equal(m.url,master); return m;
         }
         const variants = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x800\nhigh.m3u8?sig=b';
-        ruStream().ok(variants); assert.equal(played.at(-1).url,'https://cdn.example/path/high.m3u8?sig=b');
+        ruStream().ok(variants); assert.equal(played.at(-1).url,'https://cdn.example/path/low.m3u8');
         ruStream().fail(); assert.equal(played.at(-1).url,master);
         ruStream().ok(variants+'\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio"'); assert.equal(played.at(-1).url,master);
         ru.screen.destroy(); assert.equal(pending.length,0);
@@ -179,24 +184,70 @@ setTimeout(() => {
         L.Storage.set('mycinema_source_simple','');
         const empty = create(card);
         discover().ok({type:'movie',data:[]});
+        req=next();assert.equal(new URL(req.url).pathname,'/lite/alloha'); req.fail({status:502});
         req=next();assert.equal(new URL(req.url).hostname,'rutube.ru'); req.fail({status:502});
         req=next();assert.equal(new URL(req.url).hostname,'sargeryz.github.io'); req.fail({status:502});
         assert.equal(pending.length,0); empty.screen.destroy();
         const tvFallback=create();discover().fail({status:0});
+        req=next();assert.equal(new URL(req.url).pathname,'/lite/alloha'); req.fail({status:502});
         assert.equal(new URL(next().url).hostname,'sargeryz.github.io');
         menu(tvFallback.html,'.filter--sort');assert.doesNotMatch($('.selectbox').text(),/Rutube/); L.Select.close();
         tvFallback.screen.destroy();
         console.log('PASS: automatic fallback, TV skips Rutube');
+        const alt = create({...movie,id:201,source:'test'});
+        discover().fail({status:502});
+        req=seasons(next(),'alloha');
+        function altResponse(req,s,v) {
+            req.ok({type:'episode',voice:voices(s,v).map(x=>({...x,url:x.url.replace('fxapi','alloha')})),
+                data:[{s,e:1,method:'call',name:'1 серия',url:'/lite/alloha/video?id=1'}]});
+        }
+        altResponse(req,1,'A');
+        menu(alt.html,'.mycinema-inline-season');select('2 сезон');req=next();
+        assert.equal(new URL(req.url).searchParams.get('s'),'2');altResponse(req,2,'A');
+        menu(alt.html,'.mycinema-inline-voice');select('Студия B');req=next();
+        assert.equal(new URL(req.url).searchParams.get('t'),'B');altResponse(req,2,'B');
+        enterFilm(alt);req=next();assert.equal(new URL(req.url).pathname,'/lite/alloha/video');
+        req.ok({method:'play',quality:{'480p':'https://cdn.example/low','720p':'https://cdn.example/start','2160p':'https://cdn.example/uhd','1080p':'https://cdn.example/hd'}});
+        const active=played.at(-1);
+        assert.equal(active.url,'https://cdn.example/start');
+        assert.equal(active.mycinema_levels.urls['1080p'],'https://cdn.example/hd');
+        assert.equal(active.mycinema_levels.urls['2160p'],'https://cdn.example/uhd');
+        assert.equal(active.mycinema_levels.urls['480p'],undefined);
+        assert.equal(alt.html.find('.mycinema-quality').length,0);
+        L.PlayerPanel.init();
+        L.Player.listener.send('ready',active);
+        const qualityButton = L.PlayerPanel.render().find('.player-panel__quality');
+        assert.equal(qualityButton.text(),'HD');
+        let switched;
+        L.PlayerPanel.listener.follow('quality', event => {switched=event;});
+        qualityButton.trigger('hover:enter');
+        assert.doesNotMatch($('.selectbox').text(),/480p/);
+        select('1080p');
+        assert.equal(switched.url,'https://cdn.example/hd');
+        assert.equal(qualityButton.text(),'FHD');
+        L.Select.close();
+        alt.screen.destroy();
+        console.log('PASS: Alloha episode, inline season and voice, 720p start and 1080p/2160p panel');
+        const low=create(card);
+        discover().ok({type:'movie',data:[{method:'play',url:'https://cdn.example/movie.mp4',quality:{'480p':'https://cdn.example/movie.mp4'}}]});
+        assert.equal(new URL(next().url).pathname,'/lite/alloha');low.screen.destroy();
+        console.log('PASS: 480-only provider skipped');
         if (process.env.FILMIX_FIXTURE) {
             const [m,t,e] = JSON.parse(fs.readFileSync(process.env.FILMIX_FIXTURE));
             function expected(row) {
-                const key = Object.keys(row.quality).sort((a,b) => parseInt(b,10)-parseInt(a,10))[0];
+                const key = Object.keys(row.quality).filter(q=>parseInt(q,10)>=720).sort((a,b) => parseInt(a,10)-parseInt(b,10))[0];
                 return row.quality[key].split(' or ')[0];
             }
             const live = create(card);discover().ok(m);enterFilm(live);
             assert.ok(played.at(-1).url===expected(m.data[0]));live.screen.destroy();
             const show=create({...movie,id:100088,source:'live'});discover().ok(t);next().ok(e);metadata();enterFilm(show);
-            assert.ok(played.at(-1).url===expected(e.data[0]));show.screen.destroy();
+            assert.ok(played.at(-1).url===expected(e.data[0]));
+            assert.equal(show.html.find('.mycinema-quality').length,0);
+            menu(show.html,'.mycinema-inline-voice');select('Ultradox');
+            assert.equal(new URL(next().url).searchParams.get('t'),new URL(e.voice.find(v=>v.name==='Ultradox').url).searchParams.get('t'));
+            menu(show.html,'.filter--filter');select('Сезон');select('2 сезон');
+            assert.equal(new URL(next().url).searchParams.get('s'),'2');
+            show.screen.destroy();
             console.log('PASS: WTCH live fixture, movie and S01E01 CDN URLs');
         }
         console.log('Native Lampa:', L.Manifest.app_version);
