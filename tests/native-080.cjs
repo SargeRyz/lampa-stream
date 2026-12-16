@@ -286,6 +286,10 @@ setTimeout(async () => {
         const originalLookup=discover();
         let prime=seasons(originalLookup);episodeResponse(prime);
         const first=trial.html.find('.mycinema-row').eq(1);
+        const track=first.children('.mycinema-track');
+        assert.equal(track.length,1);
+        assert.equal(track.css('display'),'none');
+        assert.equal(first.find('.mycinema-thumb .mycinema-progress').length,0);
         first.trigger('hover:enter');
         const firstWork=played.at(-1);
         firstWork.timeline.handler(42,420,1000);
@@ -294,7 +298,12 @@ setTimeout(async () => {
         L.Controller.collectionFocus=(el)=>{focus=el;};L.Controller.collectionSet=()=>{};
         L.Player.listener.send('close',{data:firstWork});content.toggle();
         assert.equal(focus,first[0]);
-        assert.equal(first.find('.mycinema-thumb .mycinema-progress')[0].style.width,'42%');
+        assert.notEqual(track.css('display'),'none');
+        assert.equal(track.children('.mycinema-progress')[0].style.width,'42%');
+        assert.equal(trial.html.find('.mycinema-row').eq(2).children('.mycinema-track').css('display'),'none');
+        firstWork.timeline.handler(0,3,1000);
+        L.Player.listener.send('close',{data:firstWork});
+        assert.equal(track.children('.mycinema-progress')[0].style.width,'0.3%');
         for (const [percent,time] of [[90,900],[94,940],[99,990],[100,999.7]]) {
             firstWork.timeline.handler(percent,time,1000);
             L.Player.listener.send('close',{data:firstWork});content.toggle();
@@ -319,6 +328,8 @@ setTimeout(async () => {
         L.Player.listener.send('close',{data:credits});content.toggle();
         assert.equal(focus,trial.html.find('.mycinema-row')[2]);
         assert.match(trial.html.find('.mycinema-history').text(),/Следующая серия/);
+        assert.equal(track.children('.mycinema-progress')[0].style.width,'100%');
+        console.log('PASS: full-row episode progress hidden, partial, completed and other episodes unchanged');
         rightFilter(trial);select('Сезон');select('2 сезон');episodeResponse(next(),2);
         rightFilter(trial);select('Сезон');select('1 сезон');assert.equal(pending.length,0);
         L.Controller.collectionFocus=oldFocus;L.Controller.collectionSet=oldSet;
@@ -344,7 +355,7 @@ setTimeout(async () => {
         req=next();assert.equal(new URL(req.url).searchParams.get('s'),'2');
         episodeResponse(req,2);afterEnd.screen.destroy();
         console.log('PASS: shared playback time after source change and next season');
-        console.log('PASS: credits resume, rounded 100%, ended, thumbnail and cache');
+        console.log('PASS: credits resume, rounded 100%, ended, progress and cache');
         const timers={},origTimer=w.setTimeout;
         w.setTimeout=(fn,ms,...a)=>{if(ms===1200||ms===6000){timers[ms]=fn;return -ms;}return origTimer(fn,ms,...a);};
         const dual=create({...card,id:750});const slow=discover();

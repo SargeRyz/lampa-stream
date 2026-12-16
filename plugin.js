@@ -1252,9 +1252,16 @@
             if (item.episode != null || currentOnlineType === 'episode') row.find('.mycinema-quality').remove();
             else row.find('.mycinema-quality').text(quality).attr('title', quality);
             decorateArtwork(row, item);
-            if (!item.demo && !item.browse && Lampa.Timeline && typeof Lampa.Timeline.render === 'function') {
+            if (!item.demo && !item.browse) {
                 var timeline = timelineFor(item);
-                if (timeline) row.find('.mycinema-progress').css('width', Math.min(100, Math.max(0, Number(timeline.percent) || 0)) + '%');
+                var percent = Number(timeline && timeline.percent) || 0;
+                if (timeline && timeline.duration > 0 && timeline.time > 0) {
+                    percent = 100 * timeline.time / timeline.duration;
+                }
+                percent = Math.max(0, Math.min(100, percent));
+                row.find('.mycinema-progress').css('width', percent + '%');
+                row.children('.mycinema-track').toggle(percent > 0)
+                    .attr('aria-valuenow', String(Math.floor(percent)));
             }
         }
         function updateHistory() {
@@ -1360,6 +1367,10 @@
                 'Для этой карточки видео не найдено. Выберите другой источник или добавьте фильм в каталог сервера.'));
             visible.forEach(function (item) {
                 var row = $('<div class="mycinema-row selector"><div class="mycinema-thumb"><div class="mycinema-number"></div><div class="mycinema-progress"></div></div><div class="mycinema-body"><div class="mycinema-title"></div><div class="mycinema-info"></div></div><div class="mycinema-meta"><div class="mycinema-duration"></div><div class="mycinema-quality"></div></div></div>');
+                if (item.episode != null && !item.browse) {
+                    var track = $('<div class="mycinema-track" role="progressbar" aria-label="Просмотрено" aria-valuemin="0" aria-valuemax="100"></div>');
+                    track.append(row.find('.mycinema-progress')).appendTo(row);
+                }
                 row.data('mycinema-item', item);
                 row.find('.mycinema-thumb').toggleClass('mycinema-thumb--episode', item.episode != null);
                 row.find('.mycinema-number').text(item.browse ? '›' : item.episode != null ? ('0' + item.episode).slice(-Math.max(2, String(item.episode).length)) : '▶');
@@ -1518,7 +1529,7 @@
             field: {name: 'Восстановление просмотра', description: 'При зависании на 20 секунд обновить ссылку и попробовать резервную, если она есть.'}});
         Lampa.SettingsApi.addParam({component: ID, param: {name: 'mycinema_alloha_recovery', type: 'select', values: {no: 'Нет', yes: 'Да'}, default: 'no'},
             field: {name: 'Alloha · переход на 1080p', description: 'При остановке видео выше 1080p на 20 секунд встроенный плеер один раз попробует 1080p. Сохранённое качество не меняется.'}});
-        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.3', component: ID,
+        Lampa.Manifest.plugins = {type: 'video', name: NAME, version: '0.9.4', component: ID,
             description: 'Каталог видео, выбор озвучки и качества',
             onContextMenu: function () { return {name: NAME, title: NAME}; }, onContextLauch: open};
         Lampa.Listener.follow('full', onFull);
@@ -1534,6 +1545,8 @@
             '.mycinema-info{opacity:.82;font-size:.9em;line-height:1.5}.mycinema-meta{align-self:stretch;flex-shrink:0;text-align:right;min-width:4em;max-width:8em;padding-top:.35em}' +
             '.mycinema-duration{font-size:1.05em}.mycinema-quality{opacity:.75;font-size:.9em;line-height:1.4;margin-top:1.2em;overflow-wrap:break-word}' +
             '.mycinema-message{padding:.8em .4em;line-height:1.5;opacity:.7;font-size:.9em}.mycinema-progress{position:absolute;bottom:0;left:0;height:.24em;background:#4fc3ff;width:0;z-index:2}' +
+            '.mycinema-track{position:absolute;left:.5em;right:.5em;bottom:.06em;height:.23em;min-height:3px;border-radius:1em;overflow:hidden;background:rgba(255,255,255,.2);pointer-events:none}' +
+            '.mycinema-track>.mycinema-progress{height:100%;min-width:3px;border-radius:inherit}' +
             '.mycinema-history{display:flex;align-items:center;gap:.8em;margin:.8em 0 1.2em;padding:.85em 1em;border:.15em solid transparent;border-radius:.25em;background:rgba(255,255,255,.07)}' +
             '.mycinema-history.focus{border-color:#fff}.mycinema-history-icon{width:1.4em;height:1.4em;flex-shrink:0}.mycinema-history-icon svg{width:100%;height:100%}' +
             '.mycinema-history-text{flex:1}.mycinema-history-time{opacity:.7}.mycinema-history--empty{opacity:.75}' +
